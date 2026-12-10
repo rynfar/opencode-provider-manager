@@ -297,6 +297,7 @@ test("rune/*.js is plain CommonJS with no console.log", () => {
     assert.doesNotMatch(src, /^\s*import\s/m, `${f} uses ESM import`);
     assert.doesNotMatch(src, /^\s*export\s/m, `${f} uses ESM export`);
     assert.doesNotMatch(src, /console\.log/, `${f} contains console.log`);
+    assert.doesNotMatch(src, /Array\.prototype\.slice\.call\(arguments/, `${f} uses Array.prototype.slice on arguments (unsupported in Rune Psychoscript)`);
     assert.match(src, /module\.exports\s*=/, `${f} must assign module.exports`);
     assert.doesNotMatch(src, /#[0-9a-fA-F]{6}\b/, `${f} hardcodes a hex color`);
   }

@@ -33,12 +33,15 @@ function handler(v, fn) {
     return v && typeof v.Handler === "function" ? v.Handler(fn) : fn;
 }
 
-function call(actions, name) {
-    const args = Array.prototype.slice.call(arguments, 2);
+function call(actions, name, arg) {
     return () => {
         const fn = isObject(actions) ? actions[name] : null;
         if (typeof fn === "function") {
-            fn.apply(null, args);
+            if (arg !== undefined) {
+                fn(arg);
+            } else {
+                fn();
+            }
         }
     };
 }
