@@ -1,4 +1,5 @@
-// Declarative UI builders for the Provider Manager right rail, quick popover and settings page.
+// Declarative UI builders for the Provider Manager overlay (bottom-left rings and the floating
+// chat card), quick popover and settings page.
 // Every function is synchronous and pure over (state, actions) so renders stay cheap.
 const ui = require("@opencode/ui");
 const format = require("./format.js");
@@ -28,7 +29,13 @@ const INDENT = 17;
 const CONFIG_DIR = Object.freeze({ size: 10, lineHeight: 13, color: "text-faint", mono: true, truncate: true, selectable: true, shrink: true, minW: 0 });
 const SECTION_ICON = Object.freeze({ size: 11, color: "icon-weak" });
 const ROW_ICON = Object.freeze({ size: 12, color: "icon-weak" });
-const RAIL_W = 252;
+const CARD_W = 268;
+const CARD_PIN = Object.freeze({ top: 48, right: 16 });
+const RINGS_PIN = Object.freeze({ left: 12, bottom: 10 });
+const RING_BUTTON = 28;
+const RING_SIZE = 26;
+const RING_ICON = 12;
+const RING_PROVIDERS = Object.freeze(["anthropic", "openai", "antigravity"]);
 const RECENT_MAX = 3;
 
 function isObject(v) {
@@ -100,7 +107,7 @@ function micro(v, key, text, color, onPress, disabled, square) {
 }
 
 function activeTag(key) {
-    return ui.row({ key, h: 17, px: 5, align: "center" }, [ui.text("Active", { ...MICRO, color: "status-success" })]);
+    return ui.row({ key, h: 17, px: 3, align: "center" }, [ui.text("Active", { ...MICRO, color: "status-success" })]);
 }
 
 function hairline() {
@@ -146,7 +153,7 @@ function errorLine(account) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Right rail.
+// Floating chat card.
 
 // The 3pt T3-style bar, with a thin tick at the even-use pace when the window has one.
 function paceBar(win, policy, nowMs) {
@@ -189,10 +196,11 @@ function railMeters(windows, account, policy, nowMs) {
     return windows.map((w) => railMeter(w, policy, nowMs));
 }
 
+// The account name never truncates; only the plan tag gives way.
 function railHead(win, policy, name, plan, trailing) {
-    return ui.row({ w: "full", h: 17, gap: 6, align: "center" }, [
+    return ui.row({ w: "full", h: 17, gap: 4, align: "center" }, [
         ring(win, policy, RAIL_RING),
-        ui.text(name, NAME),
+        ui.text(name, { ...NAME, truncate: false, shrink: false, minW: 48 }),
         plan ? ui.text(plan, PLAN) : null,
         ui.spacer({ grow: 1 }),
         ...(trailing || []),
@@ -357,7 +365,7 @@ function unreachableNotice(v, state, actions) {
     ]);
 }
 
-// The body shared by the rail and the popover when there is no snapshot yet.
+// The body shared by the card and the popover when there is no snapshot yet.
 function placeholder(v, s, actions) {
     if (s.loading === true && !s.error) {
         return ui.row({ key: "loading", w: "full", minH: 64, center: true }, [ui.loader({})]);
@@ -368,7 +376,7 @@ function placeholder(v, s, actions) {
 function railHeader(v, state, actions) {
     const snapshot = state.snapshot;
     const stamp = isObject(snapshot) ? format.formatShortAge(state.lastCheckedAt || snapshot.updatedAt, nowOf(state)) : "";
-    return ui.row({ key: "rail-header", w: "full", h: 28, px: 10, gap: 5, align: "center" }, [
+    return ui.row({ key: "card-header", w: "full", h: 28, px: 10, gap: 5, align: "center" }, [
         ui.text("Subscriptions", RAIL_TITLE),
         stamp ? ui.text(stamp, RAIL_STAMP) : null,
         ui.spacer({ grow: 1 }),
@@ -389,35 +397,124 @@ function railHeader(v, state, actions) {
             size: "small",
             onPress: handler(v, call(actions, "openSettings")),
         }),
-        micro(v, "rail-close", "×", "text-weak", call(actions, "closeRail"), false, true),
+        micro(v, "card-close", "×", "text-weak", call(actions, "closeCard"), false, true),
     ]);
 }
 
-view.RAIL_W = RAIL_W;
+view.CARD_W = CARD_W;
 
-view.renderRightRail = function (v, state, actions) {
-    const s = isObject(state) ? state : {};
+function cardBody(v, s, actions) {
     const body = [];
     if (!isObject(s.snapshot)) {
         body.push(placeholder(v, s, actions));
-    } else {
-        if (s.error) {
-            body.push(ui.row({ key: "stale", w: "full", h: 15, gap: 4, align: "center" }, [dot("status-warning", 5), ui.text("Last snapshot — " + s.error, SMALL)]));
-        }
-        const sections = [railClaude(v, s, actions), railOpenai(s), railAntigravity(s), railRecent(s)].filter(Boolean);
-        if (sections.length === 0) {
-            body.push(ui.text("No subscription accounts detected yet.", { ...BODY_WRAP, key: "empty" }));
-        } else {
-            body.push(...hairlined(sections));
-        }
+        return body;
     }
-    return ui.col({ key: "pm-rail-wrap", w: RAIL_W, h: "full", pt: 8, pb: 8, pr: 8, pl: 4 }, [
-        ui.frame({ key: "pm-rail", w: "full", h: "full", radius: 10, fill: "bg-weak", border: "border-base", borderWidth: 0.5, clip: true }, [
+    if (s.error) {
+        body.push(ui.row({ key: "stale", w: "full", h: 15, gap: 4, align: "center" }, [dot("status-warning", 5), ui.text("Last snapshot — " + s.error, SMALL)]));
+    }
+    const sections = [railClaude(v, s, actions), railOpenai(s), railAntigravity(s), railRecent(s)].filter(Boolean);
+    if (sections.length === 0) {
+        body.push(ui.text("No subscription accounts detected yet.", { ...BODY_WRAP, key: "empty" }));
+    } else {
+        body.push(...hairlined(sections));
+    }
+    return body;
+}
+
+// The Subscriptions card floating in the chat's empty right margin: as tall as its content up to
+// `maxCardH`, then its body scrolls.
+view.renderFloatingCard = function (v, state, actions) {
+    const s = isObject(state) ? state : {};
+    const maxH = typeof s.maxCardH === "number" && s.maxCardH > 0 ? s.maxCardH : format.cardMaxHeight(0);
+    return ui.frame(
+        { key: "pm-float-card", pin: CARD_PIN, w: CARD_W, maxH, radius: 10, fill: "bg-weak", border: "border-base", borderWidth: 0.5, shadow: "floating", clip: true },
+        [
             railHeader(v, s, actions),
             hairline(),
-            ui.col({ key: "pm-rail-body", scrollY: true, w: "full", grow: 1, px: 10, py: 8, gap: 10 }, body),
-        ]),
-    ]);
+            ui.col({ key: "pm-card-body", scrollY: true, w: "full", shrink: true, minH: 0, px: 10, py: 8, gap: 10 }, cardBody(v, s, actions)),
+        ]
+    );
+};
+
+// ---------------------------------------------------------------------------------------------
+// Bottom-left provider rings.
+
+// The rings to draw: one per provider with accounts, or a single faint Claude placeholder
+// before the first snapshot.
+view.ringItems = function (state) {
+    const s = isObject(state) ? state : {};
+    if (!isObject(s.snapshot)) {
+        const loading = s.loading === true;
+        return [{
+            id: "claude",
+            provider: "anthropic",
+            icon: "claude",
+            tooltip: loading ? "Provider Manager · loading" : "Provider Manager · " + (s.error || "not loaded"),
+            percent: 0,
+            window: null,
+            placeholder: true,
+        }];
+    }
+    const out = [];
+    for (const provider of RING_PROVIDERS) {
+        const item = format.summarizeProviderRing(s.snapshot, provider);
+        if (item) {
+            out.push(item);
+        }
+    }
+    return out;
+};
+
+function ringButton(v, item, policy, pressed, actions) {
+    return ui.box(
+        {
+            key: "pm-ring-" + item.id,
+            role: "button",
+            w: RING_BUTTON,
+            h: RING_BUTTON,
+            radius: RING_BUTTON / 2,
+            fill: pressed ? "surface-selected" : "surface-1",
+            hover: "surface-hover",
+            hoverTransition: 0.15,
+            center: true,
+            opacity: item.placeholder ? 0.6 : undefined,
+            help: item.tooltip,
+            helpSide: "top",
+            onPress: handler(v, call(actions, "openQuick", item.id)),
+        },
+        [
+            ui.progressCircle({ size: RING_SIZE, strokeWidth: 2.2, track: "surface-4", percentage: item.percent, progress: ringColor(item.window, policy) }),
+            ui.box({ key: "pm-ring-icon-" + item.id, pin: { left: 0, right: 0, top: 0, bottom: 0 }, center: true }, [
+                ui.icon(item.icon, { size: RING_ICON, color: "icon-base" }),
+            ]),
+        ]
+    );
+}
+
+// A horizontal row of up to three rings pinned to the bottom-left corner.
+view.renderRings = function (v, state, actions) {
+    const s = isObject(state) ? state : {};
+    const items = view.ringItems(s).slice(0, 3);
+    if (items.length === 0) {
+        return null;
+    }
+    const policy = format.policyOf(s.snapshot);
+    return ui.row(
+        { key: "pm-rings", pin: RINGS_PIN, gap: 6, align: "center" },
+        items.map((item) => ringButton(v, item, policy, s.pressedRing === item.id, actions))
+    );
+};
+
+// The full-window overlay root: no fill and no press handler of its own, so clicks on empty
+// areas reach the chat; only the pinned rings and card take pointer events.
+view.renderOverlay = function (v, state, actions) {
+    const s = isObject(state) ? state : {};
+    const rings = s.showRings === false ? null : view.renderRings(v, s, actions);
+    const card = s.cardVisible === true ? view.renderFloatingCard(v, s, actions) : null;
+    if (rings == null && card == null) {
+        return null;
+    }
+    return ui.box({ key: "pm-overlay", w: "full", h: "full" }, [rings, card]);
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -505,7 +602,16 @@ view.renderPopover = function (v, state, actions) {
         ui.row({ key: "pop-actions", w: "full", gap: 4, align: "center" }, [
             ui.button({ key: "pop-refresh", text: "Refresh", variant: "ghost", size: "small", loading: s.loading === true, onPress: handler(v, call(actions, "refresh")) }),
             ui.spacer({ grow: 1 }),
-            ui.button({ key: "pop-rail", text: s.railVisible === true ? "Hide rail" : "Show rail", variant: "neutral", size: "small", onPress: handler(v, call(actions, "toggleRail")) }),
+            ui.button({
+                key: "pop-card",
+                text: s.cardVisible === true ? "Hide card" : "Show card",
+                variant: "neutral",
+                size: "small",
+                disabled: s.cardRoom === false,
+                help: s.cardRoom === false ? "Widen the window or close the side panel to float the card" : undefined,
+                helpSide: "top",
+                onPress: handler(v, call(actions, "toggleCard")),
+            }),
             ui.iconButton({ key: "pop-settings", icon: "outline-sliders", label: "Provider Manager settings", variant: "ghost", size: "small", onPress: handler(v, call(actions, "openSettings")) }),
         ])
     );
@@ -596,15 +702,26 @@ view.renderSettingsPage = function (v, state, actions) {
     lists.push(
         ui.settingsList({ key: "visibility", title: "Rune UI visibility" }, [
             ui.settingsRow(
-                { id: "show-right-rail", title: "Right rail (auto on wide)", description: "Open the Subscriptions rail beside the chat when the window is wide" },
+                { id: "show-right-rail", title: "Floating chat card (auto on wide)", description: "Float the Subscriptions card in the chat's right margin when there is room" },
                 visibilitySwitch(v, s.showRightRail, actions, "setShowRightRail")
             ),
             ui.settingsRow(
-                { id: "show-titlebar", title: "Bottom-left provider circles", description: "One circle per provider in the sidebar footer; click one for the quick popover" },
+                { id: "float-min-width", title: "Auto-hide width", description: "Hide the floating card when the window is narrower than this" },
+                choiceRow(
+                    v,
+                    format.FLOAT_MIN_WIDTHS.map((n) => ({ value: n, label: String(n) })),
+                    format.floatMinWidth(s.floatMinWidth),
+                    (n) => call(actions, "setFloatMinWidth", n)(),
+                    false,
+                    "float-min"
+                )
+            ),
+            ui.settingsRow(
+                { id: "show-titlebar", title: "Bottom-left provider rings", description: "One usage ring per provider in the bottom-left corner; click one for the quick popover" },
                 visibilitySwitch(v, s.showTitlebar, actions, "setShowTitlebar")
             ),
             ui.settingsRow(
-                { id: "show-config-dir", title: "Show config paths", description: "Show each account's config folder under its name in the rail" },
+                { id: "show-config-dir", title: "Show config paths", description: "Show each account's config folder under its name in the card" },
                 visibilitySwitch(v, s.showConfigDir, actions, "setShowConfigDir")
             ),
         ])

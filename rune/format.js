@@ -694,39 +694,25 @@ function pctText(win) {
     return win ? format.formatPercent(format.windowPercent(win), false) : "—";
 }
 
-// One provider's bottom-left circle: `{ label, title, icon }`, or null when it has no accounts.
-// Claude follows the active account, OpenAI its first account, Antigravity its peak window.
-format.summarizeProviderCircle = function (snapshot, provider) {
+// One provider's bottom-left ring: `{ id, provider, icon, tooltip, percent, window }`, or null
+// when it has no accounts. The ring fills to the provider's highest-pressure window: Claude's
+// active account, OpenAI's first account, Antigravity's peak window across every group.
+format.summarizeProviderRing = function (snapshot, provider) {
     if (!isObject(snapshot)) {
         return null;
     }
+    let account = null;
+    let id = "";
+    let name = "";
+    let detail = "";
+    let peak = null;
     if (provider === "anthropic") {
-        const a = format.activeClaudeAccount(snapshot);
-        if (a == null) {
-            return null;
-        }
-        const name = format.accountName(a);
-        const summary = format.windowSummary(a);
-        return {
-            label: name + " " + pctText(format.pickHeadlineWindow(a)),
-            title: "Claude · " + name + (summary ? " · " + summary : ""),
-            icon: "claude",
-        };
-    }
-    if (provider === "openai") {
-        const a = format.accountsFor(snapshot, "openai")[0];
-        if (!a) {
-            return null;
-        }
-        const name = format.displayName(a);
-        const summary = format.windowSummary(a);
-        return {
-            label: name + " " + pctText(format.pickHeadlineWindow(a)),
-            title: "OpenAI · " + name + (summary ? " · " + summary : ""),
-            icon: "openai",
-        };
-    }
-    if (provider === "antigravity") {
+        account = format.activeClaudeAccount(snapshot);
+        id = "claude";
+    } else if (provider === "openai") {
+        account = format.accountsFor(snapshot, "openai")[0] || null;
+        id = "openai";
+    } else if (provider === "antigravity") {
         const accounts = format.accountsFor(snapshot, "antigravity");
         if (accounts.length === 0) {
             return null;
@@ -735,16 +721,62 @@ format.summarizeProviderCircle = function (snapshot, provider) {
         for (const a of accounts) {
             all = all.concat(windowsOf(a));
         }
-        const peak = format.pickPeakWindow({ windows: all });
-        const detail = peak
+        peak = format.pickPeakWindow({ windows: all });
+        name = "Antigravity";
+        detail = peak
             ? (typeof peak.group === "string" && peak.group.length > 0 ? format.groupDisplayName(peak.group) + " " : "") +
               format.compactWindowName(peak) +
               " " +
               pctText(peak)
             : "no quota data";
-        return { label: "AGY " + pctText(peak), title: "Antigravity · " + detail, icon: "antigravity" };
+        id = "antigravity";
+    } else {
+        return null;
     }
-    return null;
+    if (id !== "antigravity") {
+        if (account == null) {
+            return null;
+        }
+        name = format.displayName(account);
+        detail = format.windowSummary(account) || (account.error ? "unavailable" : "");
+        peak = format.pickPeakWindow(account);
+    }
+    return {
+        id,
+        provider,
+        icon: format.providerIcon(provider),
+        tooltip: name + (detail ? " · " + detail : ""),
+        percent: peak ? Math.round(format.windowPercent(peak)) : 0,
+        window: peak,
+    };
+};
+
+// The floating card's height cap for a window height: content-sized up to this, then it scrolls.
+format.cardMaxHeight = function (windowHeight) {
+    const h = num(windowHeight, 0);
+    return h > 0 ? Math.max(220, Math.round(h - 104)) : 560;
+};
+
+format.DEFAULT_FLOAT_MIN_WIDTH = 1340;
+format.FLOAT_MIN_WIDTHS = Object.freeze([1180, 1340, 1500]);
+
+// A stored auto-hide width, else the default.
+format.floatMinWidth = function (v) {
+    const n = num(v, format.DEFAULT_FLOAT_MIN_WIDTH);
+    return n >= 600 && n <= 4000 ? n : format.DEFAULT_FLOAT_MIN_WIDTH;
+};
+
+// Whether the chat has room for the floating card: an open session, a wide layout, no visible
+// side panel on the right, and a window at least `minWidth` wide.
+format.hasChatRoomForFloat = function (opts) {
+    const o = isObject(opts) ? opts : {};
+    if (typeof o.sessionId !== "string" || o.sessionId.length === 0) {
+        return false;
+    }
+    if (o.narrow === true || o.sidePanel === true) {
+        return false;
+    }
+    return num(o.width, 0) >= format.floatMinWidth(o.minWidth);
 };
 
 // A terse age for the rail header: `"now"`, `"2m"`, `"3h"`, `"1d"`, `""` when unknown.

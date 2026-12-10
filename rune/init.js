@@ -10,15 +10,9 @@ function getView() {
 
 const RPC_ID = "provider-manager";
 const TICK_SECONDS = 30;
-// The window width from which the rail opens on its own, leaving genuine room beside the chat.
-const RAIL_AUTO_WIDTH = 1120;
-const PROVIDER_CIRCLES = Object.freeze([
-    { id: "claude", provider: "anthropic" },
-    { id: "openai", provider: "openai" },
-    { id: "antigravity", provider: "antigravity" },
-]);
+const RING_IDS = Object.freeze(["claude", "openai", "antigravity"]);
 const POPOVER_ID = "quick";
-const ANCHOR_PREFIX = "plugin-titlebar-provider-manager.";
+const ANCHOR_PREFIX = "pm-ring-";
 
 module.exports = plugin.defineWindow((ctx) => {
     const Server = ctx.GetService("Server");
@@ -28,10 +22,12 @@ module.exports = plugin.defineWindow((ctx) => {
     const Store = ctx.GetService("Store");
     const I18n = ctx.GetService("I18n");
     const System = ctx.GetService("System");
+    const Sessions = ctx.GetService("Sessions");
 
     const showTitlebar = Store.Value("show-titlebar", true);
     const showRightRail = Store.Value("show-right-rail", true);
     const showConfigDir = Store.Value("show-config-dir", true);
+    const floatMinWidthStore = Store.Value("float-min-width", format.DEFAULT_FLOAT_MIN_WIDTH);
 
     const changed = ctx.CreateSignal();
     const state = {
@@ -49,8 +45,11 @@ module.exports = plugin.defineWindow((ctx) => {
     let seenEvents = {};
     let seededEvents = false;
     // `null` follows the window width; "open" / "closed" is the user's explicit choice.
-    let railOverride = null;
+    let floatOverride = null;
+    // The window size the silent `window.right` probe last saw.
     let lastWindowWidth = 0;
+    let lastWindowHeight = 0;
+    let lastProbeKey = "";
     let activePopoverProvider = null;
 
     function now() {
@@ -75,7 +74,7 @@ module.exports = plugin.defineWindow((ctx) => {
             snapshot: state.snapshot,
             lastCheckedAt: state.lastCheckedAt,
             seen: Object.keys(seenEvents),
-            railOverride,
+            floatOverride,
         }),
         (saved) => {
             if (saved === null || typeof saved !== "object") {
@@ -87,8 +86,9 @@ module.exports = plugin.defineWindow((ctx) => {
             if (typeof saved.lastCheckedAt === "string") {
                 state.lastCheckedAt = saved.lastCheckedAt;
             }
-            if (saved.railOverride === "open" || saved.railOverride === "closed" || saved.railOverride === null) {
-                railOverride = saved.railOverride;
+            const override = saved.floatOverride !== undefined ? saved.floatOverride : saved.railOverride;
+            if (override === "open" || override === "closed" || override === null) {
+                floatOverride = override;
             }
             if (Array.isArray(saved.seen)) {
                 seenEvents = {};
@@ -276,19 +276,63 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function isRailVisible(winWidth) {
-        if (railOverride === "open") {
-            return true;
+    function routedSessionId() {
+        if (!Sessions || typeof Sessions.Routed !== "function") {
+            return null;
         }
-        if (railOverride === "closed" || !showRightRail.Get()) {
-            return false;
-        }
-        return winWidth >= RAIL_AUTO_WIDTH;
+        const session = Sessions.Routed();
+        return session && typeof session.id === "string" ? session.id : null;
     }
 
-    function toggleRail() {
-        railOverride = isRailVisible(lastWindowWidth) ? "closed" : "open";
-        redraw();
+    function isNarrow() {
+        return !!Layout && typeof Layout.Narrow === "function" && Layout.Narrow() === true;
+    }
+
+    // Whether one of the session's side panels (Files, Diff, Browser, …) is showing on the right.
+    function hasVisibleSidePanel(sessionId) {
+        if (!Layout || typeof Layout.StoredPanels !== "function" || typeof Layout.PanelState !== "function") {
+            return false;
+        }
+        const panels = Layout.StoredPanels(sessionId);
+        if (!Array.isArray(panels)) return false;
+        for (let i = 0; i < panels.length; i++) {
+            if (Layout.PanelState(panels[i], sessionId) === "visible") return true;
+        }
+        return false;
+    }
+
+    function floatMinWidth() {
+        return format.floatMinWidth(floatMinWidthStore.Get());
+    }
+
+    // Never over Home or Settings, a narrow layout, a visible side panel, or a window too narrow
+    // to leave the card its own margin beside the centered chat.
+    function hasChatRoomForFloat(winWidth, sessionId) {
+        if (typeof sessionId !== "string" || sessionId.length === 0) {
+            return false;
+        }
+        return format.hasChatRoomForFloat({
+            width: winWidth,
+            sessionId,
+            narrow: isNarrow(),
+            sidePanel: hasVisibleSidePanel(sessionId),
+            minWidth: floatMinWidth(),
+        });
+    }
+
+    function wantsCard() {
+        if (floatOverride === "open") {
+            return true;
+        }
+        return floatOverride !== "closed" && showRightRail.Get() !== false;
+    }
+
+    function cardRoom() {
+        return hasChatRoomForFloat(lastWindowWidth, routedSessionId());
+    }
+
+    function isCardVisible() {
+        return wantsCard() && cardRoom();
     }
 
     function popoverOpen() {
@@ -299,6 +343,13 @@ module.exports = plugin.defineWindow((ctx) => {
         if (popoverOpen()) {
             Popover.Close();
         }
+    }
+
+    function visibleRingIds() {
+        if (!showTitlebar.Get()) {
+            return [];
+        }
+        return getView().ringItems(state).map((item) => item.id);
     }
 
     function openQuick(id) {
@@ -317,6 +368,31 @@ module.exports = plugin.defineWindow((ctx) => {
         } else {
             Popover.Toggle(spec);
         }
+        redraw();
+    }
+
+    // Flips the floating card. Without room for it, the command opens the quick popover from the
+    // first ring instead (or flips the preference when the rings are hidden too).
+    function toggleCard(fromCommand) {
+        if (fromCommand === true && cardRoom()) {
+            closePopover();
+        }
+        if (!cardRoom()) {
+            const rings = visibleRingIds();
+            if (fromCommand === true && rings.length > 0) {
+                if (popoverOpen()) {
+                    closePopover();
+                    redraw();
+                } else {
+                    openQuick(rings[0]);
+                }
+                return;
+            }
+            floatOverride = wantsCard() ? "closed" : "open";
+            redraw();
+            return;
+        }
+        floatOverride = isCardVisible() ? "closed" : "open";
         redraw();
     }
 
@@ -342,12 +418,17 @@ module.exports = plugin.defineWindow((ctx) => {
             closePopover();
             Layout.OpenSettings("settings");
         },
-        toggleRail: () => {
-            closePopover();
-            toggleRail();
+        openQuick: (id) => {
+            if (typeof id === "string" && RING_IDS.indexOf(id) >= 0) {
+                openQuick(id);
+            }
         },
-        closeRail: () => {
-            railOverride = "closed";
+        toggleCard: () => {
+            closePopover();
+            toggleCard(false);
+        },
+        closeCard: () => {
+            floatOverride = "closed";
             redraw();
         },
         setShowTitlebar: (v) => {
@@ -356,8 +437,8 @@ module.exports = plugin.defineWindow((ctx) => {
         },
         setShowRightRail: (v) => {
             showRightRail.Set(v === true);
-            if (v === true && railOverride === "closed") {
-                railOverride = null;
+            if (v === true && floatOverride === "closed") {
+                floatOverride = null;
             }
             redraw();
         },
@@ -365,11 +446,18 @@ module.exports = plugin.defineWindow((ctx) => {
             showConfigDir.Set(v === true);
             redraw();
         },
+        setFloatMinWidth: (n) => {
+            if (typeof n === "number" && format.FLOAT_MIN_WIDTHS.indexOf(n) >= 0) {
+                floatMinWidthStore.Set(n);
+                redraw();
+            }
+        },
     };
 
-    function viewState(width) {
+    function viewState() {
+        const room = cardRoom();
         return {
-            width: typeof width === "number" ? width : 0,
+            width: lastWindowWidth,
             snapshot: state.snapshot,
             loading: state.loading,
             busy: state.busy,
@@ -379,7 +467,12 @@ module.exports = plugin.defineWindow((ctx) => {
             connected: state.connected,
             showTitlebar: showTitlebar.Get(),
             showRightRail: showRightRail.Get() !== false,
-            railVisible: isRailVisible(lastWindowWidth),
+            showRings: showTitlebar.Get() !== false,
+            cardRoom: room,
+            cardVisible: room && wantsCard(),
+            maxCardH: format.cardMaxHeight(lastWindowHeight),
+            floatMinWidth: floatMinWidth(),
+            pressedRing: popoverOpen() ? activePopoverProvider : null,
             showConfigDir: showConfigDir.Get() !== false,
         };
     }
@@ -411,6 +504,10 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     });
 
+    if (Sessions && Sessions.RoutedChanged && typeof Sessions.RoutedChanged.Connect === "function") {
+        Sessions.RoutedChanged.Connect(() => redraw());
+    }
+
     function pollFallbackSeconds() {
         const p = format.policyOf(state.snapshot).pollIntervalSeconds;
         return Math.max(60, p) * 1.5;
@@ -426,7 +523,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (state.connected && !state.loading && Server.IsLive() && t - lastFetchMs > pollFallbackSeconds() * 1000) {
             task.spawn(() => fetchSnapshot(false));
         } else if (format.hasCountdowns(state.snapshot)) {
-            if (showTitlebar.Get() || popoverOpen() || isRailVisible(lastWindowWidth)) {
+            if (showTitlebar.Get() || popoverOpen() || isCardVisible()) {
                 redraw();
             }
         }
@@ -443,62 +540,62 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     function uiVersion() {
-        return changed.Version() + ":" + showTitlebar.Version() + ":" + showRightRail.Version() + ":" + showConfigDir.Version();
-    }
-
-    // Bottom-left: at most three provider circles. Reading `Popover.IsOpen` marks each one
-    // popover-backed, so closing the popover collapses the pressed circle back down.
-    for (const circle of PROVIDER_CIRCLES) {
-        ctx.AddTitlebarItem({
-            id: circle.id,
-            show: () => {
-                if (!showTitlebar.Get()) {
-                    return null;
-                }
-                const open = popoverOpen();
-                if (state.snapshot == null) {
-                    if (circle.id !== "claude") {
-                        return null;
-                    }
-                    const loading = state.loading === true;
-                    return {
-                        label: "Limits",
-                        title: loading ? "Provider Manager: loading" : "Provider Manager: " + (state.error || "not loaded"),
-                        icon: "claude",
-                        busy: loading,
-                        pressed: open && activePopoverProvider === circle.id,
-                    };
-                }
-                const summary = format.summarizeProviderCircle(state.snapshot, circle.provider, state.nowMs);
-                if (summary == null) {
-                    return null;
-                }
-                return { label: summary.label, title: summary.title, icon: summary.icon, pressed: open && activePopoverProvider === circle.id };
-            },
-            run: () => openQuick(circle.id),
-        });
+        return (
+            changed.Version() +
+            ":" +
+            showTitlebar.Version() +
+            ":" +
+            showRightRail.Version() +
+            ":" +
+            showConfigDir.Version() +
+            ":" +
+            floatMinWidthStore.Version()
+        );
     }
 
     ctx.AddPopover({
         id: POPOVER_ID,
         title: "Subscriptions",
         width: 288,
-        render: (view) => view.Memo("quick", uiVersion() + ":" + isRailVisible(lastWindowWidth), () => getView().renderPopover(view, viewState(), actions)),
+        render: (view) =>
+            view.Memo("quick", uiVersion() + ":" + isCardVisible() + ":" + cardRoom(), () => getView().renderPopover(view, viewState(), actions)),
     });
 
-    // Right rail: zero width (and zero work) unless the window is wide or the user opened it.
+    // A silent size probe: `window.right` is the only slot told the window's size, so it records
+    // it and always returns null, leaving Rune to allocate no sidebar at all. It redraws only when
+    // the change moves the card's visibility or height cap.
     ctx.AddSlot({
-        id: "rail",
+        id: "size-probe",
         at: "window.right",
         order: 20,
-        render: (view, props) => {
+        render: (_view, props) => {
             const width = props && typeof props.width === "number" ? Math.round(props.width) : 0;
+            const height = props && typeof props.height === "number" ? Math.round(props.height) : 0;
             lastWindowWidth = width;
-            if (!isRailVisible(width)) {
+            lastWindowHeight = height;
+            const key = (width >= floatMinWidth() ? "wide" : "tight") + ":" + format.cardMaxHeight(height);
+            if (key !== lastProbeKey) {
+                lastProbeKey = key;
+                task.spawn(redraw);
+            }
+            return null;
+        },
+    });
+
+    // The overlay: the bottom-left rings and, when the chat has room, the floating card. Its root
+    // has no fill or press handler, so the chat underneath keeps every click outside them.
+    ctx.AddSlot({
+        id: "overlay",
+        at: "window.overlay",
+        order: 20,
+        render: (view) => {
+            const vs = viewState();
+            if (!vs.showRings && !vs.cardVisible) {
                 return null;
             }
             const dir = I18n.Direction();
-            return view.Memo("rail", uiVersion() + ":" + dir, () => getView().renderRightRail(view, viewState(width), actions));
+            const key = [uiVersion(), dir, vs.showRings, vs.cardVisible, vs.maxCardH, vs.pressedRing || ""].join(":");
+            return view.Memo("overlay", key, () => getView().renderOverlay(view, vs, actions));
         },
     });
 
@@ -512,8 +609,9 @@ module.exports = plugin.defineWindow((ctx) => {
             { id: "auto-return", title: "Auto-return on reset" },
             { id: "exhaust-threshold", title: "Exhaustion threshold" },
             { id: "poll-interval", title: "Poll interval" },
-            { id: "show-right-rail", title: "Right rail (auto on wide)" },
-            { id: "show-titlebar", title: "Bottom-left provider circles" },
+            { id: "show-right-rail", title: "Floating chat card (auto on wide)" },
+            { id: "float-min-width", title: "Auto-hide width" },
+            { id: "show-titlebar", title: "Bottom-left provider rings" },
             { id: "show-config-dir", title: "Show config paths" },
         ],
         render: (view) =>
@@ -525,14 +623,14 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     ctx.AddCommand({
-        id: "toggle-rail",
-        title: "Toggle Subscriptions rail",
+        id: "toggle-card",
+        title: "Toggle Subscriptions card",
         description: "Live quotas, reset timers & Claude account rotation",
         keywords: "providers usage limits quota subscription claude codex antigravity rotate",
         group: "Provider Manager",
         bind: "mod+shift+u",
         slash: { name: "providers" },
-        run: () => toggleRail(),
+        run: () => toggleCard(true),
     });
 
     ctx.AddCommand({

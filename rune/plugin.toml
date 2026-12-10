@@ -16,3 +16,7 @@ scope = "global"
 [[stores]]
 name = "show-config-dir"
 scope = "global"
+
+[[stores]]
+name = "float-min-width"
+scope = "global"
