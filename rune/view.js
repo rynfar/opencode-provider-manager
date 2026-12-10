@@ -23,8 +23,8 @@ const METER_TIME = Object.freeze({ size: 10.5, weight: "regular", lineHeight: 14
 const MICRO = Object.freeze({ size: 11, weight: "medium", lineHeight: 14 });
 const CARD = Object.freeze({ w: "full", radius: 8, fill: "bg-base", border: "border-base", borderWidth: 0.5, clip: true, gap: 0 });
 const HAIRLINE = Object.freeze({ w: "full", h: 0.5, fill: "border-weak" });
-const RAIL_RING = Object.freeze({ size: 11, strokeWidth: 1.6, track: "surface-4" });
-const POP_RING = Object.freeze({ size: 13, strokeWidth: 1.7, track: "surface-4" });
+const RAIL_RING = Object.freeze({ size: 11, strokeWidth: 1.2, track: "surface-4" });
+const POP_RING = Object.freeze({ size: 13, strokeWidth: 1.25, track: "surface-4" });
 const INDENT = 17;
 const CONFIG_DIR = Object.freeze({ size: 10, lineHeight: 13, color: "text-faint", mono: true, truncate: true, selectable: true, shrink: true, minW: 0 });
 const SECTION_ICON = Object.freeze({ size: 11, color: "icon-weak" });
@@ -32,9 +32,9 @@ const ROW_ICON = Object.freeze({ size: 12, color: "icon-weak" });
 const CARD_W = 268;
 const CARD_PIN = Object.freeze({ top: 48, right: 16 });
 const RINGS_PIN = Object.freeze({ left: 12, bottom: 10 });
-const RING_BUTTON = 28;
-const RING_SIZE = 26;
-const RING_ICON = 12;
+const RING_BUTTON = 24;
+const RING_SIZE = 22;
+const RING_ICON = 10;
 const RING_PROVIDERS = Object.freeze(["anthropic", "openai", "antigravity"]);
 const RECENT_MAX = 3;
 
@@ -473,7 +473,7 @@ function ringButton(v, item, policy, pressed, actions) {
             w: RING_BUTTON,
             h: RING_BUTTON,
             radius: RING_BUTTON / 2,
-            fill: pressed ? "surface-selected" : "surface-1",
+            fill: pressed ? "surface-selected" : undefined,
             hover: "surface-hover",
             hoverTransition: 0.15,
             center: true,
@@ -483,7 +483,7 @@ function ringButton(v, item, policy, pressed, actions) {
             onPress: handler(v, call(actions, "openQuick", item.id)),
         },
         [
-            ui.progressCircle({ size: RING_SIZE, strokeWidth: 2.2, track: "surface-4", percentage: item.percent, progress: ringColor(item.window, policy) }),
+            ui.progressCircle({ size: RING_SIZE, strokeWidth: 1.1, track: "surface-4", percentage: item.percent, progress: ringColor(item.window, policy) }),
             ui.box({ key: "pm-ring-icon-" + item.id, pin: { left: 0, right: 0, top: 0, bottom: 0 }, center: true }, [
                 ui.icon(item.icon, { size: RING_ICON, color: "icon-base" }),
             ]),

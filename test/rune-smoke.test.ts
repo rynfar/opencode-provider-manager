@@ -687,13 +687,13 @@ test("renderRings and renderOverlay", () => {
   const info = inspect(row);
   assert.equal(info.rings.length, 3);
   assert.deepEqual(info.rings.map((r) => r.props.percentage), [69, 51, 100]);
-  assert.ok(info.rings.every((r) => r.props.size === 26 && r.props.strokeWidth === 2.2 && r.props.track === "surface-4"));
+  assert.ok(info.rings.every((r) => r.props.size === 22 && r.props.strokeWidth === 1.1 && r.props.track === "surface-4"));
   assert.deepEqual(info.rings.map((r) => r.props.progress), ["icon-base", "icon-base", "status-danger"]);
   assert.deepEqual(info.icons, ["claude", "openai", "antigravity"]);
   for (const c of row.children as UiNode[]) {
-    assert.equal(c.props.w, 28);
-    assert.equal(c.props.h, 28);
-    assert.equal(c.props.radius, 14);
+    assert.equal(c.props.w, 24);
+    assert.equal(c.props.h, 24);
+    assert.equal(c.props.radius, 12);
     assert.equal(c.props.role, "button");
     assert.equal(c.props.center, true);
     assert.equal(c.props.helpSide, "top");
@@ -701,12 +701,12 @@ test("renderRings and renderOverlay", () => {
     assert.equal((c.children[0] as UiNode).type, "progressCircle");
     const iconBox = c.children[1] as UiNode;
     assert.deepEqual(iconBox.props.pin, { left: 0, right: 0, top: 0, bottom: 0 }, "the logo is centered inside the ring");
-    assert.equal((iconBox.children[0] as UiNode).props.size, 12);
+    assert.equal((iconBox.children[0] as UiNode).props.size, 10);
   }
   assert.equal(info.byKey.get("pm-ring-claude")?.props.help, "Centeva · 5h 0% · 7d 69%");
   assert.equal(info.byKey.get("pm-ring-openai")?.props.help, "Codex · 5h 22% · 7d 51%");
   assert.equal(info.byKey.get("pm-ring-openai")?.props.fill, "surface-selected", "the ring that opened the popover shows pressed");
-  assert.equal(info.byKey.get("pm-ring-claude")?.props.fill, "surface-1");
+  assert.equal(info.byKey.get("pm-ring-claude")?.props.fill, undefined);
   (info.byKey.get("pm-ring-antigravity")?.props.onPress as () => void)();
   assert.deepEqual(calls, [["openQuick", ["antigravity"]]]);
 
@@ -1043,7 +1043,7 @@ test("init.js registers overlay rings, a floating card, a quick popover, setting
   pressRing(h, "claude");
   assert.equal(h.popoverCalls[2]![0], "Toggle");
   assert.equal(h.popover.open, false);
-  assert.equal(inspect(renderOverlay(h)).byKey.get("pm-ring-claude")?.props.fill, "surface-1");
+  assert.equal(inspect(renderOverlay(h)).byKey.get("pm-ring-claude")?.props.fill, undefined);
 
   // The popover fills its frame.
   const popTree = (contributions.popover![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {});
