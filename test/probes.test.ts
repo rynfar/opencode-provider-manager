@@ -417,3 +417,256 @@ describe("helpers", () => {
     assert.equal(computeBackoffMs(1, 90_000), 90_000);
   });
 });
+// ---------------------------------------------------------------------------
+// Anthropic OAuth token refresh
+// ---------------------------------------------------------------------------
+
+const anthropic = await import("../src/probes/anthropic.ts");
+const { probeAnthropicAccounts, ANTHROPIC_OAUTH_TOKEN_URL, ANTHROPIC_OAUTH_CLIENT_ID, ANTHROPIC_USAGE_URL } = anthropic;
+type ClaudeCredential = import("../src/probes/anthropic.ts").ClaudeCredential;
+
+let refreshDirCounter = 0;
+function uniqueConfigDir(): string {
+  refreshDirCounter += 1;
+  return `/nonexistent/provider-manager-test/${process.pid}/${Date.now()}-${refreshDirCounter}`;
+}
+
+function makeCredential(accessToken: string, refreshToken: string, expiresAt: number): ClaudeCredential {
+  const oauth = {
+    accessToken,
+    refreshToken,
+    expiresAt,
+    scopes: ["user:inference", "user:profile"],
+    subscriptionType: "max",
+    rateLimitTier: "default_claude_max_20x",
+  };
+  return {
+    accessToken,
+    refreshToken,
+    expiresAt,
+    subscriptionType: oauth.subscriptionType,
+    rateLimitTier: oauth.rateLimitTier,
+    rawPayload: { claudeAiOauth: oauth },
+    storage: { kind: "keychain", serviceName: "Claude Code-credentials-test" },
+  };
+}
+
+/** In-memory credential store mimicking keychain read/write. */
+function makeStore(initial: ClaudeCredential) {
+  const state = { current: initial, writes: [] as Record<string, unknown>[] };
+  return {
+    state,
+    readCredential: async (): Promise<ClaudeCredential> => state.current,
+    writeCredential: async (_cred: ClaudeCredential, payload: Record<string, unknown>): Promise<void> => {
+      state.writes.push(payload);
+      const oauth = payload["claudeAiOauth"] as Record<string, unknown>;
+      state.current = {
+        ...state.current,
+        accessToken: String(oauth["accessToken"]),
+        refreshToken: String(oauth["refreshToken"]),
+        expiresAt: Number(oauth["expiresAt"]),
+        rawPayload: payload,
+      };
+    },
+  };
+}
+
+interface FakeServerOptions {
+  validTokens: Set<string>;
+  tokenResponses: Array<Record<string, unknown>>;
+  tokenDelayMs?: number;
+}
+
+function makeFakeFetch(opts: FakeServerOptions) {
+  const calls = { token: [] as Array<Record<string, unknown>>, usage: [] as string[] };
+  const fetchImpl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === ANTHROPIC_OAUTH_TOKEN_URL) {
+      calls.token.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      if (opts.tokenDelayMs) await new Promise((r) => setTimeout(r, opts.tokenDelayMs));
+      const next = opts.tokenResponses.shift();
+      if (!next) return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+      opts.validTokens.add(String(next["access_token"]));
+      return new Response(JSON.stringify(next), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === ANTHROPIC_USAGE_URL) {
+      const headers = new Headers(init?.headers);
+      const token = (headers.get("authorization") ?? "").replace(/^Bearer /, "");
+      calls.usage.push(token);
+      if (!opts.validTokens.has(token)) return new Response("{}", { status: 401 });
+      return new Response(
+        JSON.stringify({ five_hour: bucket(12, "2026-12-10T12:00:00Z"), seven_day: bucket(34, "2026-12-14T00:00:00Z") }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  };
+  return { fetchImpl: fetchImpl as typeof fetch, calls };
+}
+
+describe("Anthropic OAuth token refresh", () => {
+  it("refreshes proactively when the token expires within 5 minutes", async () => {
+    const store = makeStore(makeCredential("old-access", "old-refresh", Date.now() + 60_000));
+    const { fetchImpl, calls } = makeFakeFetch({
+      validTokens: new Set(),
+      tokenResponses: [{ access_token: "new-access", refresh_token: "new-refresh", expires_in: 28_800 }],
+    });
+    const [account] = await probeAnthropicAccounts({
+      configDirs: [uniqueConfigDir()],
+      force: true,
+      thresholds,
+      fetchImpl,
+      readCredential: store.readCredential,
+      writeCredential: store.writeCredential,
+    });
+    assert.equal(calls.token.length, 1);
+    assert.deepEqual(calls.token[0], {
+      grant_type: "refresh_token",
+      client_id: ANTHROPIC_OAUTH_CLIENT_ID,
+      refresh_token: "old-refresh",
+    });
+    assert.deepEqual(calls.usage, ["new-access"]);
+    assert.equal(store.state.writes.length, 1);
+    const oauth = store.state.writes[0]?.["claudeAiOauth"] as Record<string, unknown>;
+    assert.equal(oauth["accessToken"], "new-access");
+    assert.equal(oauth["refreshToken"], "new-refresh");
+    assert.ok(Number(oauth["expiresAt"]) > Date.now() + 8 * 3_600_000 - 60_000);
+    // Existing fields are preserved.
+    assert.deepEqual(oauth["scopes"], ["user:inference", "user:profile"]);
+    assert.equal(oauth["subscriptionType"], "max");
+    assert.equal(oauth["rateLimitTier"], "default_claude_max_20x");
+    assert.equal(account?.error, undefined);
+    assert.deepEqual(account?.windows.map((w) => [w.id, w.usedPercent]), [["five_hour", 12], ["seven_day", 34]]);
+    // Secrets never leak into the returned account.
+    const serialized = JSON.stringify(account);
+    for (const secret of ["old-access", "old-refresh", "new-access", "new-refresh"]) assert.ok(!serialized.includes(secret));
+  });
+
+  it("refreshes reactively once on HTTP 401 and retries usage once", async () => {
+    const store = makeStore(makeCredential("revoked-access", "refresh-1", Date.now() + 3_600_000));
+    const { fetchImpl, calls } = makeFakeFetch({
+      validTokens: new Set(),
+      tokenResponses: [{ access_token: "access-2", refresh_token: "refresh-2", expires_in: 28_800 }],
+    });
+    const [account] = await probeAnthropicAccounts({
+      configDirs: [uniqueConfigDir()],
+      force: true,
+      thresholds,
+      fetchImpl,
+      readCredential: store.readCredential,
+      writeCredential: store.writeCredential,
+    });
+    assert.equal(calls.token.length, 1);
+    assert.equal(calls.token[0]?.["refresh_token"], "refresh-1");
+    assert.deepEqual(calls.usage, ["revoked-access", "access-2"]);
+    assert.equal(store.state.current.refreshToken, "refresh-2");
+    assert.equal(account?.error, undefined);
+    assert.equal(account?.status, "healthy");
+    assert.equal(account?.windows.length, 2);
+  });
+
+  it("does not retry more than once when the refreshed token is still rejected", async () => {
+    const store = makeStore(makeCredential("revoked-access", "refresh-1", Date.now() + 3_600_000));
+    const { fetchImpl, calls } = makeFakeFetch({
+      validTokens: new Set(),
+      tokenResponses: [{ access_token: "access-2", expires_in: 28_800 }],
+    });
+    // Usage endpoint rejects every token.
+    const rejecting = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === ANTHROPIC_USAGE_URL) {
+        calls.usage.push("x");
+        return new Response("{}", { status: 401 });
+      }
+      return fetchImpl(input, init);
+    }) as typeof fetch;
+    const [account] = await probeAnthropicAccounts({
+      configDirs: [uniqueConfigDir()],
+      force: true,
+      thresholds,
+      fetchImpl: rejecting,
+      readCredential: store.readCredential,
+      writeCredential: store.writeCredential,
+    });
+    assert.equal(calls.token.length, 1);
+    assert.equal(calls.usage.length, 2);
+    // Omitted refresh_token keeps the old one.
+    assert.equal(store.state.current.refreshToken, "refresh-1");
+    assert.match(account?.error ?? "", /HTTP 401/);
+    assert.equal(account?.status, "unavailable");
+  });
+
+  it("skips the token endpoint when storage already holds a newer unexpired token", async () => {
+    const stale = makeCredential("stale-access", "stale-refresh", Date.now() - 1_000);
+    const fresh = makeCredential("fresh-access", "fresh-refresh", Date.now() + 8 * 3_600_000);
+    let reads = 0;
+    const writes: unknown[] = [];
+    const { fetchImpl, calls } = makeFakeFetch({ validTokens: new Set(["fresh-access"]), tokenResponses: [] });
+    const [account] = await probeAnthropicAccounts({
+      configDirs: [uniqueConfigDir()],
+      force: true,
+      thresholds,
+      fetchImpl,
+      // First read (probe start) sees the stale token; the re-read inside the refresh lock sees the
+      // token Claude Code already rotated.
+      readCredential: async () => (++reads === 1 ? stale : fresh),
+      writeCredential: async (_c, payload) => {
+        writes.push(payload);
+      },
+    });
+    assert.equal(calls.token.length, 0);
+    assert.equal(writes.length, 0);
+    assert.deepEqual(calls.usage, ["fresh-access"]);
+    assert.equal(account?.error, undefined);
+    assert.equal(account?.windows.length, 2);
+  });
+
+  it("deduplicates concurrent refreshes for the same configDir into one token POST", async () => {
+    const dir = uniqueConfigDir();
+    const store = makeStore(makeCredential("old-access", "old-refresh", Date.now() - 1_000));
+    const { fetchImpl, calls } = makeFakeFetch({
+      validTokens: new Set(),
+      tokenDelayMs: 25,
+      tokenResponses: [
+        { access_token: "new-access", refresh_token: "new-refresh", expires_in: 28_800 },
+        { access_token: "second-access", refresh_token: "second-refresh", expires_in: 28_800 },
+      ],
+    });
+    const probeOptions = {
+      force: true,
+      thresholds,
+      fetchImpl,
+      readCredential: store.readCredential,
+      writeCredential: store.writeCredential,
+    };
+    const results = await Promise.all([
+      // Three parallel probes of the same dir (one spelled with a trailing slash, same expandedDir).
+      probeAnthropicAccounts({ ...probeOptions, configDirs: [dir] }),
+      probeAnthropicAccounts({ ...probeOptions, configDirs: [dir] }),
+      probeAnthropicAccounts({ ...probeOptions, configDirs: [`${dir}/`] }),
+    ]);
+    assert.equal(calls.token.length, 1);
+    assert.equal(store.state.writes.length, 1);
+    assert.equal(store.state.current.accessToken, "new-access");
+    for (const [account] of results) {
+      assert.equal(account?.error, undefined);
+      assert.equal(account?.windows.length, 2);
+    }
+  });
+
+  it("reports token refresh failures without leaking secrets", async () => {
+    const store = makeStore(makeCredential("old-access", "secret-refresh", Date.now() - 1_000));
+    const { fetchImpl } = makeFakeFetch({ validTokens: new Set(), tokenResponses: [] });
+    const [account] = await probeAnthropicAccounts({
+      configDirs: [uniqueConfigDir()],
+      force: true,
+      thresholds,
+      fetchImpl,
+      readCredential: store.readCredential,
+      writeCredential: store.writeCredential,
+    });
+    assert.match(account?.error ?? "", /Token refresh failed \(HTTP 400, invalid_grant\)/);
+    assert.ok(!JSON.stringify(account).includes("secret-refresh"));
+    assert.ok(!JSON.stringify(account).includes("old-access"));
+  });
+});

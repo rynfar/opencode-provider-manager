@@ -40,6 +40,38 @@ format.providerDisplayName = function (provider) {
     return PROVIDER_NAMES[provider] || (typeof provider === "string" ? provider : "Unknown");
 };
 
+const PROVIDER_ICONS = Object.freeze({
+    anthropic: "claude",
+    openai: "openai",
+    antigravity: "antigravity",
+});
+
+// The plugin's own `rune/icons/<name>.svg` logo for a provider, else the generic status icon.
+format.providerIcon = function (provider) {
+    return (typeof provider === "string" && PROVIDER_ICONS[provider]) || "status";
+};
+
+// A compact config folder: short `~/` paths stay as-is (`~/.codex`, `~/.gemini/antigravity`),
+// longer ones keep their last two segments (`…/claude-accounts/centeva`). `""` when missing.
+format.shortConfigDir = function (configDir) {
+    if (typeof configDir !== "string") {
+        return "";
+    }
+    let p = configDir.trim().replace(/\/+$/, "");
+    if (p.length === 0) {
+        return "";
+    }
+    p = p.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+    const segments = p.split("/").filter((s) => s.length > 0);
+    if (segments.length <= 3 && p.length <= 26) {
+        return p;
+    }
+    if (segments.length < 2) {
+        return p;
+    }
+    return "…/" + segments.slice(-2).join("/");
+};
+
 format.policyOf = function (snapshot) {
     const p = isObject(snapshot) && isObject(snapshot.policy) ? snapshot.policy : {};
     return {

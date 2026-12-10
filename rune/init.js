@@ -21,6 +21,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const showTitlebar = Store.Value("show-titlebar", true);
     const showComposerPill = Store.Value("show-composer-pill", true);
+    const showConfigDir = Store.Value("show-config-dir", true);
 
     const changed = ctx.CreateSignal();
     const state = {
@@ -285,10 +286,15 @@ module.exports = plugin.defineWindow((ctx) => {
             showComposerPill.Set(v === true);
             redraw();
         },
+        setShowConfigDir: (v) => {
+            showConfigDir.Set(v === true);
+            redraw();
+        },
     };
 
-    function viewState() {
+    function viewState(width) {
         return {
+            width: typeof width === "number" ? width : 0,
             snapshot: state.snapshot,
             loading: state.loading,
             busy: state.busy,
@@ -298,6 +304,7 @@ module.exports = plugin.defineWindow((ctx) => {
             connected: state.connected,
             showTitlebar: showTitlebar.Get(),
             showComposerPill: showComposerPill.Get(),
+            showConfigDir: showConfigDir.Get() !== false,
         };
     }
 
@@ -369,7 +376,7 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (view, props) => {
             const dir = I18n.Direction();
             const width = props && typeof props.width === "number" ? Math.round(props.width) : 0;
-            return view.Memo("panel", changed.Version() + ":" + width + ":" + dir, () => getView().renderPanel(view, viewState(), actions));
+            return view.Memo("panel", changed.Version() + ":" + showConfigDir.Version() + ":" + width + ":" + dir, () => getView().renderPanel(view, viewState(width), actions));
         },
     });
 
@@ -386,7 +393,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
                 return null;
             }
-            return { label: summary.compact, title: summary.title + " — " + summary.label, icon: "status", busy: state.loading };
+            return { label: summary.compact, title: summary.title + " — " + summary.label, icon: format.providerIcon(summary.account && summary.account.provider), busy: state.loading };
         },
         run: () => Layout.TogglePanel("main"),
     });
@@ -402,7 +409,7 @@ module.exports = plugin.defineWindow((ctx) => {
             if (summary == null) {
                 return null;
             }
-            const pill = { label: summary.label, icon: "status", title: summary.title };
+            const pill = { label: summary.label, icon: format.providerIcon(summary.account && summary.account.provider), title: summary.title };
             if (summary.tone === "danger" || summary.tone === "warning" || summary.tone === "success") {
                 pill.tone = summary.tone;
             }
@@ -423,11 +430,12 @@ module.exports = plugin.defineWindow((ctx) => {
             { id: "poll-interval", title: "Poll interval" },
             { id: "show-titlebar", title: "Titlebar status" },
             { id: "show-composer-pill", title: "Composer pill" },
+            { id: "show-config-dir", title: "Show config paths" },
         ],
         render: (view) =>
             view.Memo(
                 "settings",
-                changed.Version() + ":" + showTitlebar.Version() + ":" + showComposerPill.Version(),
+                changed.Version() + ":" + showTitlebar.Version() + ":" + showComposerPill.Version() + ":" + showConfigDir.Version(),
                 () => getView().renderSettingsPage(view, viewState(), actions)
             ),
     });

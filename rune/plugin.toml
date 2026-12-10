@@ -12,3 +12,7 @@ scope = "global"
 [[stores]]
 name = "show-composer-pill"
 scope = "global"
+
+[[stores]]
+name = "show-config-dir"
+scope = "global"

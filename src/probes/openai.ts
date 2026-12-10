@@ -196,12 +196,22 @@ interface CodexCredential {
   readonly accessToken: string;
   readonly accountId?: string;
   readonly email?: string;
+  /** Where the credential lives, contracted with `~/` (e.g. "~/.codex"). */
+  readonly configDir: string;
 }
 
 function expandHome(p: string): string {
   if (p === "~") return os.homedir();
   if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
   return path.resolve(p);
+}
+
+/** Contract an absolute path under the home directory to `~/...` form. */
+function contractHome(p: string): string {
+  const home = os.homedir();
+  if (p === home) return "~";
+  if (p.startsWith(home + path.sep)) return `~/${p.slice(home.length + 1).split(path.sep).join("/")}`;
+  return p;
 }
 
 async function readCodexHome(home: string, slug: string): Promise<CodexCredential | undefined> {
@@ -215,7 +225,7 @@ async function readCodexHome(home: string, slug: string): Promise<CodexCredentia
   const tokens = readRecord(parsed, "tokens");
   const accessToken = tokens ? readString(tokens, "access_token") : undefined;
   if (!tokens || !accessToken) return undefined;
-  return { slug, source: home, accessToken, accountId: readString(tokens, "account_id") };
+  return { slug, source: home, accessToken, accountId: readString(tokens, "account_id"), configDir: contractHome(home) };
 }
 
 async function readOpencodeDbCredentials(dbPath: string): Promise<CodexCredential[]> {
@@ -231,6 +241,7 @@ async function readOpencodeDbCredentials(dbPath: string): Promise<CodexCredentia
     return [];
   }
   const out: CodexCredential[] = [];
+  const configDir = contractHome(path.resolve(dbPath));
   let db: InstanceType<typeof sqlite.DatabaseSync> | undefined;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
@@ -263,6 +274,7 @@ async function readOpencodeDbCredentials(dbPath: string): Promise<CodexCredentia
         accessToken,
         accountId: metadata ? (readString(metadata, "accountID") ?? readString(metadata, "accountId")) : undefined,
         email: metadata ? readString(metadata, "email") : undefined,
+        configDir,
       });
     }
   } catch {
@@ -405,6 +417,7 @@ async function probeOneOpenAIAccount(cred: CodexCredential, options: OpenAIProbe
     label: `ChatGPT · ${email ?? cred.slug}`,
     ...(email ? { email } : {}),
     ...(previous?.plan ? { plan: previous.plan } : {}),
+    configDir: cred.configDir,
     active: previous?.active ?? false,
     pinned: previous?.pinned ?? false,
     checkedAt,

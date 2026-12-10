@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access } from "node:fs/promises";
+import { access, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { AccountQuota, UsageWindow, WindowKind } from "../types.js";
@@ -142,6 +142,29 @@ export async function resolveAgyExecutable(explicit?: string): Promise<string> {
   return "agy";
 }
 
+/** Contract an absolute path under the home directory to `~/...` form. */
+function contractHome(p: string): string {
+  const home = os.homedir();
+  if (p === home) return "~";
+  if (p.startsWith(home + path.sep)) return `~/${p.slice(home.length + 1).split(path.sep).join("/")}`;
+  return p;
+}
+
+async function isDirectory(dir: string): Promise<boolean> {
+  try {
+    return (await stat(dir)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** `~/.gemini/antigravity` when present, else the contracted path of the resolved `agy` executable. */
+async function resolveAntigravityConfigDir(agyPath: string): Promise<string> {
+  const dataDir = path.join(os.homedir(), ".gemini", "antigravity");
+  if (await isDirectory(dataDir)) return contractHome(dataDir);
+  return path.isAbsolute(agyPath) ? contractHome(agyPath) : agyPath;
+}
+
 function runAgy(agyPath: string, timeoutMs: number): Promise<ProbeAttempt<string>> {
   return new Promise((resolve) => {
     execFile(
@@ -167,6 +190,7 @@ export async function probeAntigravityAccount(options: AntigravityProbeOptions):
   const id = "antigravity:default";
   const previous = options.previousAccounts?.get(id);
   const agyPath = await resolveAgyExecutable(options.agyExecutable);
+  const configDir = await resolveAntigravityConfigDir(agyPath);
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const runtime = getProbeRuntime<string>(ANTIGRAVITY_RUNTIME_KEY);
   const result = await runProbeSlot(runtime, agyPath, options.force === true, () => runAgy(agyPath, timeoutMs));
@@ -176,6 +200,7 @@ export async function probeAntigravityAccount(options: AntigravityProbeOptions):
     slug: "default",
     provider: "antigravity" as const,
     label: "Antigravity",
+    configDir,
     active: previous?.active ?? false,
     pinned: previous?.pinned ?? false,
     checkedAt,

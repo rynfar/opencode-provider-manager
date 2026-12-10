@@ -58,6 +58,10 @@ function makeMockUi(): Record<string, (...args: unknown[]) => UiNode> {
         assert.ok(typeof args[0] === "string" || typeof args[0] === "number", "ui.text needs string content");
         return { type: kind, props: { content: args[0], ...((args[1] as object) ?? {}) }, children: [] };
       }
+      if (kind === "icon") {
+        assert.ok(typeof args[0] === "string" && (VERIFIED_ICONS.has(args[0]) || PLUGIN_ICONS.has(args[0])), `ui.icon needs a known icon, got ${String(args[0])}`);
+        return { type: kind, props: { name: args[0], ...((args[1] as object) ?? {}) }, children: [] };
+      }
       if (kind === "settingsRow") {
         const props = args[0] as Record<string, unknown>;
         assert.equal(typeof props.id, "string");
@@ -93,6 +97,8 @@ const SEMANTIC = new Set(
 );
 const BUTTON_VARIANTS = new Set(["primary", "neutral", "ghost", "ghost-muted", "danger"]);
 const VERIFIED_ICONS = new Set(["status", "outline-rotate-clockwise", "outline-sliders"]);
+// The plugin's own `rune/icons/<name>.svg` files.
+const PLUGIN_ICONS = new Set(["claude", "openai", "antigravity"]);
 
 function walk(node: unknown, visit: (n: UiNode) => void): void {
   if (node === null || node === undefined || node === false) {
@@ -106,7 +112,8 @@ function walk(node: unknown, visit: (n: UiNode) => void): void {
   }
 }
 
-function inspect(tree: unknown): { texts: string[]; buttons: UiNode[]; switches: UiNode[]; badges: string[]; pressables: UiNode[]; byKey: Map<string, UiNode>; rings: UiNode[] } {
+function inspect(tree: unknown): { texts: string[]; buttons: UiNode[]; switches: UiNode[]; badges: string[]; pressables: UiNode[]; byKey: Map<string, UiNode>; rings: UiNode[]; icons: string[] } {
+  const icons: string[] = [];
   const pressables: UiNode[] = [];
   const byKey = new Map<string, UiNode>();
   const rings: UiNode[] = [];
@@ -129,10 +136,11 @@ function inspect(tree: unknown): { texts: string[]; buttons: UiNode[]; switches:
     }
     if (n.type === "switch") switches.push(n);
     if (n.type === "progressCircle") rings.push(n);
+    if (n.type === "icon") icons.push(String(n.props.name));
     if (typeof n.props.onPress === "function") pressables.push(n);
     if (typeof n.props.key === "string") byKey.set(n.props.key, n);
   });
-  return { texts, buttons, switches, badges, pressables, byKey, rings };
+  return { texts, buttons, switches, badges, pressables, byKey, rings, icons };
 }
 
 const mockView = {
@@ -162,6 +170,7 @@ function claude(slug: string, priority: number, windows: unknown[], extra: Recor
     pinned: false,
     status: "healthy",
     checkedAt: iso(-2 * MIN),
+    configDir: `~/.config/opencode/claude-accounts/${slug}`,
     windows,
     ...extra,
   };
@@ -206,6 +215,7 @@ function populatedSnapshot() {
         provider: "openai",
         label: "ChatGPT Pro",
         plan: "Pro",
+        configDir: "~/.codex",
         active: true,
         pinned: false,
         status: "healthy",
@@ -218,6 +228,7 @@ function populatedSnapshot() {
         slug: "default",
         provider: "antigravity",
         label: "Antigravity",
+        configDir: "~/.gemini/antigravity",
         active: true,
         pinned: false,
         status: "healthy",
@@ -281,6 +292,8 @@ const fmt = format as unknown as {
   displayName(a: unknown): string;
   windowSummary(a: unknown): string;
   policyTag(p: unknown): string;
+  providerIcon(p: unknown): string;
+  shortConfigDir(p: unknown): string;
 };
 const ui = makeMockUi();
 const view = loadRune("view.js", { "@opencode/ui": ui }) as {
@@ -312,7 +325,7 @@ test("plugin.toml declares the required manifest keys", () => {
   assert.match(top.version ?? "", /^\d+\.\d+\.\d+$/);
   assert.equal(top.contract, "1.15");
   assert.equal(top.entry, "init.js");
-  assert.deepEqual(stores.map((s) => s.name).sort(), ["show-composer-pill", "show-titlebar"]);
+  assert.deepEqual(stores.map((s) => s.name).sort(), ["show-composer-pill", "show-config-dir", "show-titlebar"]);
   for (const s of stores) assert.equal(s.scope, "global");
 });
 
@@ -330,6 +343,40 @@ test("rune/*.js is plain CommonJS with no console.log", () => {
     assert.match(src, /module\.exports\s*=/, `${f} must assign module.exports`);
     assert.doesNotMatch(src, /#[0-9a-fA-F]{6}\b/, `${f} hardcodes a hex color`);
   }
+});
+
+test("rune/icons/*.svg are sanitized monochrome provider logos", () => {
+  const dir = join(RUNE_DIR, "icons");
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".svg")).sort(), ["antigravity.svg", "claude.svg", "openai.svg"]);
+  for (const name of PLUGIN_ICONS) {
+    const svg = readFileSync(join(dir, `${name}.svg`), "utf8");
+    assert.match(svg, /<svg[\s>]/, `${name}.svg has no <svg>`);
+    assert.match(svg, /viewBox="/, `${name}.svg has no viewBox`);
+    assert.match(svg, /currentColor/, `${name}.svg is not tinted with currentColor`);
+    assert.match(svg, /<path\s/, `${name}.svg has no path geometry`);
+    for (const bad of [/<filter/i, /<mask/i, /<script/i, /<image/i, /<use/i, /xlink:href/i, /\bhref=/i, /url\(/i, /\bon[a-z]+=/i]) {
+      assert.doesNotMatch(svg, bad, `${name}.svg contains unsafe ${String(bad)}`);
+    }
+    assert.doesNotMatch(svg, /fill="#/, `${name}.svg hardcodes a fill color`);
+  }
+});
+
+test("providerIcon and shortConfigDir", () => {
+  assert.equal(fmt.providerIcon("anthropic"), "claude");
+  assert.equal(fmt.providerIcon("openai"), "openai");
+  assert.equal(fmt.providerIcon("antigravity"), "antigravity");
+  assert.equal(fmt.providerIcon("other"), "status");
+  assert.equal(fmt.providerIcon(undefined), "status");
+  assert.equal(fmt.shortConfigDir("~/.config/opencode/claude-accounts/centeva"), "…/claude-accounts/centeva");
+  assert.equal(fmt.shortConfigDir("~/.config/opencode/claude-accounts/kraken/"), "…/claude-accounts/kraken");
+  assert.equal(fmt.shortConfigDir("~/.codex"), "~/.codex");
+  assert.equal(fmt.shortConfigDir("~/.gemini/antigravity"), "~/.gemini/antigravity");
+  assert.equal(fmt.shortConfigDir("/Users/someone/.codex"), "~/.codex");
+  assert.equal(fmt.shortConfigDir("/home/someone/.config/opencode/claude-accounts/rynfar"), "…/claude-accounts/rynfar");
+  assert.equal(fmt.shortConfigDir("/opt/a/b/c"), "…/b/c");
+  assert.equal(fmt.shortConfigDir(""), "");
+  assert.equal(fmt.shortConfigDir(undefined), "");
+  assert.equal(fmt.shortConfigDir(null), "");
 });
 
 test("formatCountdown", () => {
@@ -454,7 +501,7 @@ test("displayName, windowSummary and policyTag", () => {
 });
 function recordingActions() {
   const calls: Array<[string, unknown[]]> = [];
-  const names = ["refresh", "promote", "unpin", "reorder", "setPolicy", "openSettings", "openPanel", "setShowTitlebar", "setShowComposerPill"];
+  const names = ["refresh", "promote", "unpin", "reorder", "setPolicy", "openSettings", "openPanel", "setShowTitlebar", "setShowComposerPill", "setShowConfigDir"];
   const actions: Record<string, (...args: unknown[]) => void> = {};
   for (const n of names) actions[n] = (...args: unknown[]) => void calls.push([n, args]);
   return { actions, calls };
@@ -480,6 +527,15 @@ test("renderPanel with a populated multi-provider snapshot", () => {
   // Only the last 4 lifecycle events are shown.
   assert.ok(texts.includes("Centeva 5h exhausted"));
   assert.ok(!texts.includes("Promoted Centeva"));
+  // Config folders are shown compactly by default; provider logos sit beside every section title.
+  for (const t of ["…/claude-accounts/centeva", "…/claude-accounts/kraken", "…/claude-accounts/rynfar", "~/.codex", "~/.gemini/antigravity"]) {
+    assert.ok(texts.includes(t), `panel is missing config dir "${t}"`);
+  }
+  assert.equal(byKey.get("cfg-anthropic:centeva")?.props.h, 13);
+  assert.deepEqual(inspect(tree).icons, ["claude", "openai", "antigravity"]);
+  // Narrow (or unknown) width keeps the content compact instead of stretching.
+  assert.equal(byKey.get("pm-body")?.props.maxW, 320);
+  assert.equal(byKey.get("pm-columns"), undefined);
 
   const refresh = byKey.get("refresh");
   assert.equal(refresh?.type, "iconButton");
@@ -510,6 +566,42 @@ test("renderPanel with a populated multi-provider snapshot", () => {
   (pinned.byKey.get("unpin-kraken")?.props.onPress as () => void)();
   assert.deepEqual(calls[calls.length - 1], ["unpin", []]);
 });
+test("renderPanel hides config folders when disabled", () => {
+  const { actions } = recordingActions();
+  const hidden = inspect(view.renderPanel(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, showConfigDir: false }, actions));
+  assert.ok(!hidden.texts.some((t) => t.includes("claude-accounts") || t === "~/.codex" || t === "~/.gemini/antigravity"));
+  assert.equal(hidden.byKey.get("cfg-anthropic:centeva"), undefined);
+  assert.ok(hidden.texts.includes("Centeva"));
+});
+
+test("renderPanel switches to two compact columns on wide panes", () => {
+  const { actions } = recordingActions();
+  const narrow = inspect(view.renderPanel(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, width: 560 }, actions));
+  assert.equal(narrow.byKey.get("pm-columns"), undefined);
+  assert.equal(narrow.byKey.get("pm-body")?.props.maxW, 320);
+
+  const wide = inspect(view.renderPanel(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, width: 900 }, actions));
+  const columns = wide.byKey.get("pm-columns");
+  assert.equal(columns?.type, "row");
+  assert.equal(wide.byKey.get("pm-body")?.props.maxW, 650);
+  const left = inspect(wide.byKey.get("pm-col-left"));
+  const right = inspect(wide.byKey.get("pm-col-right"));
+  assert.equal(wide.byKey.get("pm-col-left")?.props.w, 320);
+  assert.equal(wide.byKey.get("pm-col-right")?.props.w, 320);
+  assert.ok(left.byKey.has("sec-anthropic") && !left.byKey.has("sec-openai"));
+  for (const k of ["sec-openai", "sec-antigravity", "sec-events"]) assert.ok(right.byKey.has(k), `right column is missing ${k}`);
+
+  // Just past the breakpoint the columns shrink to fit rather than overflow.
+  const tight = inspect(view.renderPanel(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, width: 600 }, actions));
+  assert.equal(tight.byKey.get("pm-col-left")?.props.w, 285);
+
+  // A single provider stays in one compact column even when wide.
+  const claudeOnly = { ...populatedSnapshot(), recentEvents: [] };
+  claudeOnly.accounts = claudeOnly.accounts.filter((a) => a.provider === "anthropic");
+  const solo = inspect(view.renderPanel(mockView, { snapshot: claudeOnly, nowMs: NOW, width: 900 }, actions));
+  assert.equal(solo.byKey.get("pm-columns"), undefined);
+});
+
 test("renderPanel empty, loading and unreachable states", () => {
   const { actions } = recordingActions();
   const unreachable = inspect(view.renderPanel(mockView, { snapshot: null, loading: false, error: "Not Found", nowMs: NOW }, actions));
@@ -536,10 +628,12 @@ test("renderComposerMenu", () => {
   assert.ok(populated.texts.includes("5h 100% · 7d 70%"));
   assert.ok(populated.texts.includes("Active"));
   assert.equal(populated.rings.length, 3);
+  assert.deepEqual(populated.icons, ["claude"]);
   const full = inspect(view.renderComposerMenu(mockView, { snapshot: populatedSnapshot(), nowMs: NOW }, actions));
   assert.ok(full.texts.includes("Codex") && full.texts.includes("Gemini") && full.texts.includes("Claude / GPT"));
   assert.ok(full.texts.includes("1h 30m"));
   assert.equal(full.rings.length, 6);
+  assert.deepEqual(full.icons, ["claude", "openai", "antigravity", "antigravity"]);
   (populated.byKey.get("menu-promote-centeva")?.props.onPress as () => void)();
   (populated.byKey.get("menu-refresh")?.props.onPress as () => void)();
   (populated.byKey.get("menu-open")?.props.onPress as () => void)();
@@ -558,7 +652,7 @@ test("renderSettingsPage", () => {
   });
   assert.deepEqual(lists, ["Rotation policy", "Claude priority order", "Rune UI visibility"]);
   const { switches, buttons } = inspect(tree);
-  assert.equal(switches.length, 4);
+  assert.equal(switches.length, 5);
   (switches[0]!.props.onChange as (e: unknown) => void)({ checked: false });
   (buttons.find((b) => b.props.key === "threshold-95")?.props.onPress as () => void)();
   (buttons.find((b) => b.props.key === "poll-300")?.props.onPress as () => void)();
@@ -580,7 +674,10 @@ test("renderSettingsPage", () => {
   walk(tree, (n) => {
     if (n.type === "settingsRow" && typeof n.props.description === "string") settingsDescs.push(n.props.description);
   });
-  assert.ok(settingsDescs.includes("Team 5x · centeva@example.com"));
+  assert.ok(settingsDescs.includes("Team 5x · centeva@example.com · ~/.config/opencode/claude-accounts/centeva"));
+  assert.ok(settingsDescs.some((d) => d.startsWith("Max 20x · kraken@example.com · ~/.config/opencode/claude-accounts/kraken")));
+  (switches[4]!.props.onChange as (e: unknown) => void)({ checked: false });
+  assert.deepEqual(calls[calls.length - 1], ["setShowConfigDir", [false]]);
 });
 
 test("init.js unwraps { output: snapshot } envelope from /api/rpc", async () => {
@@ -721,13 +818,19 @@ test("init.js registers every contribution against a mock host", async () => {
   assert.deepEqual(delays, [30]);
   assert.deepEqual(rpcCalls[0], ["provider-manager", "getSnapshot", { refreshIfStale: true }]);
 
-  const titlebar = (contributions.titlebar![0]!.show as () => { label: string })();
+  const titlebar = (contributions.titlebar![0]!.show as () => { label: string; icon: string })();
   assert.equal(titlebar.label, "Centeva 0%");
-  const pill = (contributions.pill![0]!.show as (p: unknown) => { label: string; tone?: string })({ sessionId: "s", directory: "/" });
+  assert.equal(titlebar.icon, "claude");
+  const pill = (contributions.pill![0]!.show as (p: unknown) => { label: string; tone?: string; icon: string })({ sessionId: "s", directory: "/" });
   assert.equal(pill.label, "Centeva · 5h 0% · 7d 69%");
   assert.equal(pill.tone, "success");
+  assert.equal(pill.icon, "claude");
   const panelTree = (contributions.panel![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, { width: 340 });
   assert.ok(inspect(panelTree).texts.includes("Kraken"));
+  assert.ok(inspect(panelTree).texts.includes("…/claude-accounts/centeva"));
+  const widePanel = inspect((contributions.panel![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, { width: 800 }));
+  assert.equal(widePanel.byKey.get("pm-columns")?.type, "row");
+  assert.ok((contributions.settings![0]!.entries as Array<{ id: string }>).some((e) => e.id === "show-config-dir"));
   inspect((contributions.settings![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {}));
   inspect((contributions.pill![0]!.renderMenu as (v: unknown, p: unknown) => UiNode)(mockView, {}));
 

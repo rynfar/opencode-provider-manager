@@ -45,7 +45,7 @@ export interface AccountQuota {
   readonly plan?: string;
   readonly tier?: string;
   readonly organizationName?: string;
-  /** For claude-agent accounts: the configured configDir path (expanded or ~/ form). */
+  /** Config folder or credential source path for this account (e.g. ~/.config/opencode/claude-accounts/centeva, ~/.codex, ~/.gemini/antigravity). */
   readonly configDir?: string;
   /** Priority rank (0 = highest) for rotatable accounts. */
   readonly priority?: number;
