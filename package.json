@@ -1,0 +1,44 @@
+{
+  "name": "opencode-provider-manager",
+  "version": "0.1.0",
+  "description": "Subscription usage limits, reset lifecycle tracking, and multi-account rotation for OpenCode V2 and OpenCode (Rune) across Anthropic, OpenAI, and Antigravity",
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./server": "./dist/index.js",
+    "./rpc": "./dist/rpc.js"
+  },
+  "files": [
+    "dist",
+    "rune",
+    "scripts",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "install:rune": "node scripts/install-rune.mjs"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-rune",
+    "subscription",
+    "quota",
+    "usage-limits",
+    "anthropic",
+    "openai",
+    "antigravity"
+  ],
+  "author": "Trevor Walker (rynfar)",
+  "license": "MIT",
+  "dependencies": {
+    "@opencode/plugin": "^2.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

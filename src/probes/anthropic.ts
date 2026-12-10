@@ -1,0 +1,468 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { AccountQuota, ResetCreditsInfo, UsageWindow, WindowKind } from "../types.js";
+import {
+  clampPercent,
+  computeAccountStatus,
+  errorMessage,
+  getProbeRuntime,
+  isRecord,
+  parseRetryAfterMs,
+  readNumber,
+  readRecord,
+  readString,
+  round1,
+  runProbeSlot,
+  toIso,
+  withPreservedWindows,
+} from "./shared.js";
+import type { ProbeAttempt, QuotaThresholds } from "./shared.js";
+
+export const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1";
+const ANTHROPIC_RUNTIME_KEY = Symbol.for("opencode-provider-manager/anthropic-probe-state/v1");
+const KEYCHAIN_TIMEOUT_MS = 5_000;
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+export interface AnthropicProbeOptions {
+  /** Explicit Claude configDir list. When omitted, read from the OpenCode config. */
+  readonly configDirs?: readonly string[];
+  readonly opencodeConfigPath?: string;
+  readonly force?: boolean;
+  readonly timeoutMs?: number;
+  readonly thresholds: QuotaThresholds;
+  readonly previousAccounts?: ReadonlyMap<string, AccountQuota>;
+  /** Injected fetch implementation (tests). */
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface AnthropicUsageParsed {
+  readonly windows: UsageWindow[];
+  readonly resetCredits?: ResetCreditsInfo;
+  /** Whether the account is eligible for banked reset credits (`cedar_ember.eligible`). */
+  readonly resetCreditsEligible: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Pure parser
+// ---------------------------------------------------------------------------
+
+interface BucketSpec {
+  readonly key: string;
+  readonly kind: WindowKind;
+  readonly label: string;
+  readonly windowDurationMins: number;
+}
+
+const BUCKETS: readonly BucketSpec[] = [
+  { key: "five_hour", kind: "session", label: "5-hour session", windowDurationMins: 300 },
+  { key: "seven_day", kind: "weekly", label: "Weekly", windowDurationMins: 10080 },
+  { key: "seven_day_opus", kind: "model", label: "Opus · Weekly", windowDurationMins: 10080 },
+  { key: "seven_day_sonnet", kind: "model", label: "Sonnet · Weekly", windowDurationMins: 10080 },
+  { key: "seven_day_cowork", kind: "model", label: "Cowork · Weekly", windowDurationMins: 10080 },
+];
+
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function buildWindow(
+  spec: { id: string; kind: WindowKind; label: string; windowDurationMins?: number },
+  used: number,
+  precise: number | undefined,
+  resetsAt: string | undefined,
+  locked: boolean,
+  thresholds: QuotaThresholds,
+): UsageWindow {
+  const usedPercent = clampPercent(used);
+  return {
+    id: spec.id,
+    kind: spec.kind,
+    label: spec.label,
+    usedPercent,
+    usedPercentPrecise: round1(precise ?? used),
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(spec.windowDurationMins !== undefined ? { windowDurationMins: spec.windowDurationMins } : {}),
+    exhausted: locked || usedPercent >= thresholds.exhaust,
+  };
+}
+
+/** Parse the `/api/oauth/usage` response body. Unknown / null buckets are ignored. */
+export function parseAnthropicUsageResponse(
+  data: unknown,
+  checkedAt: string,
+  thresholds: QuotaThresholds,
+): AnthropicUsageParsed {
+  const windows: UsageWindow[] = [];
+  if (!isRecord(data)) return { windows, resetCreditsEligible: false };
+  const seenLabels = new Set<string>();
+
+  for (const spec of BUCKETS) {
+    const bucket = readRecord(data, spec.key);
+    if (!bucket) continue;
+    const utilization = readNumber(bucket, "utilization");
+    if (utilization === undefined) continue;
+    const locked = bucket["locked_reason"] !== null && bucket["locked_reason"] !== undefined;
+    windows.push(
+      buildWindow(
+        { id: spec.key, kind: spec.kind, label: spec.label, windowDurationMins: spec.windowDurationMins },
+        utilization,
+        readNumber(bucket, "utilization_precise"),
+        toIso(bucket["resets_at"]),
+        locked,
+        thresholds,
+      ),
+    );
+    seenLabels.add(spec.label.toLowerCase());
+  }
+
+  const limits = data["limits"];
+  if (Array.isArray(limits)) {
+    for (const entry of limits) {
+      if (!isRecord(entry) || entry["kind"] !== "weekly_scoped") continue;
+      const scope = readRecord(entry, "scope");
+      const model = scope ? readRecord(scope, "model") : undefined;
+      const displayName = model ? readString(model, "display_name") : undefined;
+      const percent = readNumber(entry, "percent");
+      if (!displayName || percent === undefined) continue;
+      const label = `${displayName} · Weekly`;
+      if (seenLabels.has(label.toLowerCase())) continue;
+      seenLabels.add(label.toLowerCase());
+      windows.push(
+        buildWindow(
+          { id: `weekly_scoped:${slugify(displayName)}`, kind: "model", label, windowDurationMins: 10080 },
+          percent,
+          readNumber(entry, "percent_precise"),
+          toIso(entry["resets_at"]),
+          entry["severity"] === "exhausted" || entry["severity"] === "blocked",
+          thresholds,
+        ),
+      );
+    }
+  }
+
+  const extra = readRecord(data, "extra_usage");
+  if (extra && extra["is_enabled"] === true) {
+    const utilization = readNumber(extra, "utilization");
+    if (utilization !== undefined) {
+      windows.push(
+        buildWindow(
+          { id: "extra_usage", kind: "monthly", label: "Extra usage" },
+          utilization,
+          undefined,
+          undefined,
+          extra["spend_limit_reached"] === true,
+          thresholds,
+        ),
+      );
+    }
+  }
+
+  const cedar = readRecord(data, "cedar_ember");
+  let resetCredits: ResetCreditsInfo | undefined;
+  let eligible = false;
+  if (cedar) {
+    eligible = cedar["eligible"] === true;
+    const nowMs = Date.parse(checkedAt);
+    const grants = Array.isArray(cedar["grants"]) ? cedar["grants"] : [];
+    const usable = grants
+      .filter(isRecord)
+      .map((g) => ({
+        id: readString(g, "id") ?? readString(g, "grant_id"),
+        endsAt: toIso(g["ends_at"] ?? g["expires_at"]),
+        paused: g["paused"] === true,
+        usableNow: g["usable_now"] === true,
+      }))
+      .filter((g) => !g.paused && g.usableNow && g.endsAt !== undefined && Date.parse(g.endsAt) > nowMs)
+      .sort((a, b) => Date.parse(a.endsAt ?? "") - Date.parse(b.endsAt ?? ""));
+    if (eligible || usable.length > 0) {
+      const next = usable[0];
+      resetCredits = {
+        availableCount: usable.length,
+        ...(next?.endsAt ? { nextExpiresAt: next.endsAt } : {}),
+        ...(next?.id ? { nextCreditId: next.id } : {}),
+      };
+    }
+  }
+
+  return { windows, resetCreditsEligible: eligible, ...(resetCredits ? { resetCredits } : {}) };
+}
+
+// ---------------------------------------------------------------------------
+// Config / credential discovery
+// ---------------------------------------------------------------------------
+
+export function expandHome(p: string): string {
+  if (p === "~") return os.homedir();
+  if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
+  return path.resolve(p);
+}
+
+/** Keychain service name Claude Code uses for a given (expanded, absolute) config dir. */
+export function claudeKeychainServiceName(expandedDir: string): string {
+  const hash = createHash("sha256").update(expandedDir).digest("hex").slice(0, 8);
+  return `Claude Code-credentials-${hash}`;
+}
+
+async function readJsonFile(file: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Configured Claude configDirs (unexpanded), from options or `providers["claude-agent"].settings.configDir`. */
+export async function resolveClaudeConfigDirs(
+  configDirs: readonly string[] | undefined,
+  opencodeConfigPath?: string,
+): Promise<string[]> {
+  if (configDirs && configDirs.length > 0) return [...configDirs];
+  const configPath = opencodeConfigPath ?? path.join(os.homedir(), ".config", "opencode", "opencode.json");
+  const config = await readJsonFile(configPath);
+  if (!isRecord(config)) return [];
+  const providers = readRecord(config, "providers");
+  const agent = providers ? readRecord(providers, "claude-agent") : undefined;
+  const settings = agent ? readRecord(agent, "settings") : undefined;
+  const value = settings?.["configDir"];
+  if (typeof value === "string" && value.length > 0) return [value];
+  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === "string" && v.length > 0);
+  return [];
+}
+
+interface ClaudeMetadata {
+  readonly email?: string;
+  readonly organizationName?: string;
+  readonly organizationType?: string;
+  readonly billingType?: string;
+  readonly seatTier?: string;
+  readonly organizationRateLimitTier?: string;
+  readonly userRateLimitTier?: string;
+}
+
+async function readClaudeMetadata(expandedDir: string): Promise<ClaudeMetadata> {
+  const data = await readJsonFile(path.join(expandedDir, ".claude.json"));
+  const account = isRecord(data) ? readRecord(data, "oauthAccount") : undefined;
+  if (!account) return {};
+  return {
+    email: readString(account, "emailAddress"),
+    organizationName: readString(account, "organizationName"),
+    organizationType: readString(account, "organizationType"),
+    billingType: readString(account, "billingType"),
+    seatTier: readString(account, "seatTier"),
+    organizationRateLimitTier: readString(account, "organizationRateLimitTier"),
+    userRateLimitTier: readString(account, "userRateLimitTier"),
+  };
+}
+
+interface ClaudeCredential {
+  readonly accessToken: string;
+  readonly subscriptionType?: string;
+  readonly rateLimitTier?: string;
+}
+
+function parseCredentialPayload(raw: string): ClaudeCredential | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed)) return undefined;
+  const oauth = readRecord(parsed, "claudeAiOauth");
+  if (!oauth) return undefined;
+  const accessToken = readString(oauth, "accessToken");
+  if (!accessToken) return undefined;
+  return {
+    accessToken,
+    subscriptionType: readString(oauth, "subscriptionType"),
+    rateLimitTier: readString(oauth, "rateLimitTier"),
+  };
+}
+
+function readKeychain(service: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      "security",
+      ["find-generic-password", "-s", service, "-w"],
+      { timeout: KEYCHAIN_TIMEOUT_MS, encoding: "utf8", maxBuffer: 1024 * 1024 },
+      (err, stdout) => {
+        // Never surface stdout/stderr: they may contain secret material.
+        if (err) resolve(undefined);
+        else resolve(stdout.trim() || undefined);
+      },
+    );
+  });
+}
+
+async function readClaudeCredential(expandedDir: string): Promise<ClaudeCredential | undefined> {
+  if (process.platform === "darwin") {
+    const services = [claudeKeychainServiceName(expandedDir)];
+    if (expandedDir === path.join(os.homedir(), ".claude")) services.push("Claude Code-credentials");
+    for (const service of services) {
+      const raw = await readKeychain(service);
+      const cred = raw ? parseCredentialPayload(raw) : undefined;
+      if (cred) return cred;
+    }
+  }
+  try {
+    return parseCredentialPayload(await readFile(path.join(expandedDir, ".credentials.json"), "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Plan / tier presentation
+// ---------------------------------------------------------------------------
+
+function tierMultiplier(tier: string | undefined): string | undefined {
+  const m = tier ? /(\d+)x/i.exec(tier) : null;
+  return m?.[1] ? `${m[1]}x` : undefined;
+}
+
+function humanizeClaudePlan(subscriptionType: string | undefined, organizationType: string | undefined): string | undefined {
+  const raw = (subscriptionType ?? organizationType ?? "").toLowerCase().replace(/^claude_/, "");
+  switch (raw) {
+    case "max":
+      return "Claude Max";
+    case "pro":
+      return "Claude Pro";
+    case "team":
+      return "Claude Team";
+    case "enterprise":
+      return "Claude Enterprise";
+    case "free":
+      return "Claude Free";
+    case "":
+      return undefined;
+    default:
+      return `Claude ${raw.charAt(0).toUpperCase()}${raw.slice(1)}`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Live probe
+// ---------------------------------------------------------------------------
+
+interface AnthropicRaw {
+  readonly body: unknown;
+}
+
+async function fetchAnthropicUsage(
+  token: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+): Promise<ProbeAttempt<AnthropicRaw>> {
+  let res: Response;
+  try {
+    res = await fetchImpl(ANTHROPIC_USAGE_URL, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "claude-code/2.1.337",
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    return { ok: false, error: `Usage request failed: ${errorMessage(err)}` };
+  }
+  if (res.status === 429) {
+    return {
+      ok: false,
+      error: "Rate limited by Anthropic usage API (HTTP 429)",
+      rateLimited: true,
+      retryAfterMs: parseRetryAfterMs(res.headers.get("retry-after")),
+    };
+  }
+  if (res.status === 401 || res.status === 403) {
+    return { ok: false, error: `Authentication failed (HTTP ${res.status}); sign in again with Claude Code` };
+  }
+  if (!res.ok) return { ok: false, error: `Usage request failed (HTTP ${res.status})` };
+  try {
+    return { ok: true, value: { body: await res.json() } };
+  } catch {
+    return { ok: false, error: "Usage response was not valid JSON" };
+  }
+}
+
+async function probeOneClaudeAccount(
+  configDir: string,
+  priority: number,
+  options: AnthropicProbeOptions,
+): Promise<AccountQuota> {
+  const expandedDir = expandHome(configDir);
+  const slug = path.basename(expandedDir) || "default";
+  const id = `anthropic:${slug}`;
+  const previous = options.previousAccounts?.get(id);
+  const [metadata, credential] = await Promise.all([readClaudeMetadata(expandedDir), readClaudeCredential(expandedDir)]);
+
+  const plan = humanizeClaudePlan(credential?.subscriptionType, metadata.organizationType);
+  const tierSource = credential?.rateLimitTier ?? metadata.userRateLimitTier ?? metadata.organizationRateLimitTier;
+  const multiplier = tierMultiplier(tierSource);
+  const base = {
+    id,
+    slug,
+    provider: "anthropic" as const,
+    label: `Claude · ${slug}`,
+    ...(metadata.email ? { email: metadata.email } : {}),
+    ...(plan ? { plan: multiplier ? `${plan} ${multiplier}` : plan } : {}),
+    ...(multiplier ?? tierSource ? { tier: multiplier ?? tierSource } : {}),
+    ...(metadata.organizationName ? { organizationName: metadata.organizationName } : {}),
+    configDir,
+    priority,
+    active: previous?.active ?? false,
+    pinned: previous?.pinned ?? false,
+    checkedAt: new Date().toISOString(),
+  };
+
+  if (!credential) {
+    return withPreservedWindows(
+      base,
+      undefined,
+      "No Claude OAuth credentials found (keychain or .credentials.json)",
+      undefined,
+      options.thresholds,
+    );
+  }
+
+  const runtime = getProbeRuntime<AnthropicRaw>(ANTHROPIC_RUNTIME_KEY);
+  const result = await runProbeSlot(runtime, expandedDir, options.force === true, () =>
+    fetchAnthropicUsage(credential.accessToken, options.timeoutMs ?? DEFAULT_TIMEOUT_MS, options.fetchImpl ?? fetch),
+  );
+  const checkedAt = new Date(result.checkedAtMs).toISOString();
+
+  if (!result.ok) {
+    const backoffUntil = result.backoffUntilMs !== undefined ? new Date(result.backoffUntilMs).toISOString() : undefined;
+    return withPreservedWindows({ ...base, checkedAt }, previous, result.error, backoffUntil, options.thresholds);
+  }
+
+  const parsed = parseAnthropicUsageResponse(result.value.body, checkedAt, options.thresholds);
+  return {
+    ...base,
+    checkedAt,
+    windows: parsed.windows,
+    ...(parsed.resetCredits ? { resetCredits: parsed.resetCredits } : {}),
+    status: computeAccountStatus(parsed.windows, undefined, options.thresholds),
+  };
+}
+
+/** Probe all configured Claude accounts in parallel. Never rejects. */
+export async function probeAnthropicAccounts(options: AnthropicProbeOptions): Promise<AccountQuota[]> {
+  const dirs = await resolveClaudeConfigDirs(options.configDirs, options.opencodeConfigPath);
+  const seen = new Set<string>();
+  const unique = dirs.filter((d) => {
+    const key = expandHome(d);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return Promise.all(unique.map((dir, i) => probeOneClaudeAccount(dir, i, options)));
+}

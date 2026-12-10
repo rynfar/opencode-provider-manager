@@ -1,0 +1,14 @@
+id = "provider-manager"
+name = "Provider Manager"
+version = "0.1.0"
+contract = "1.15"
+description = "Live subscription limits, reset countdowns, and multi-account rotation across Anthropic, OpenAI, and Antigravity"
+entry = "init.js"
+
+[[stores]]
+name = "show-titlebar"
+scope = "global"
+
+[[stores]]
+name = "show-composer-pill"
+scope = "global"
