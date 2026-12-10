@@ -6,10 +6,6 @@ description = "Live subscription limits, reset countdowns, and multi-account rot
 entry = "init.js"
 
 [[stores]]
-name = "show-titlebar"
-scope = "global"
-
-[[stores]]
 name = "show-right-rail"
 scope = "global"
 

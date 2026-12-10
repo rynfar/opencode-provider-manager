@@ -71,7 +71,7 @@ function makeMockUi(): Record<string, (...args: unknown[]) => UiNode> {
       }
       const props = (args[0] as Record<string, unknown>) ?? {};
       if (kind === "iconButton") {
-        assert.ok(typeof props.icon === "string" && VERIFIED_ICONS.has(props.icon), `iconButton needs a verified icon, got ${String(props.icon)}`);
+        assert.ok(typeof props.icon === "string" && (VERIFIED_ICONS.has(props.icon) || PLUGIN_ICONS.has(props.icon)), `iconButton needs a verified icon, got ${String(props.icon)}`);
         assert.ok(typeof props.label === "string" && props.label.length > 0, "iconButton needs an a11y label");
         assert.ok(props.variant === undefined || BUTTON_VARIANTS.has(String(props.variant)), `bad iconButton variant ${String(props.variant)}`);
       }
@@ -296,16 +296,24 @@ const fmt = format as unknown as {
   shortConfigDir(p: unknown): string;
   windowPaceFraction(w: unknown, now: number): number | null;
   pickPeakWindow(a: unknown): { id: string } | null;
-  summarizeProviderRing(s: unknown, provider: string): { id: string; provider: string; icon: string; tooltip: string; percent: number; window: { id: string } | null } | null;
   cardMaxHeight(h: unknown): number;
   floatMinWidth(v: unknown): number;
   hasChatRoomForFloat(o: unknown): boolean;
   formatShortAge(iso: string | undefined, now: number): string;
+  effectiveChatWidth(w: unknown, side: unknown): number;
+  cardPin(side: unknown): { top: number; right: number };
+  primaryWindows(a: unknown): Array<{ id: string }>;
+  quietWindows(w: unknown): Array<{ id: string }>;
+  headerIcon(s: unknown): string;
+  headerHelp(s: unknown): string;
+  DEFAULT_FLOAT_MIN_WIDTH: number;
+  FLOAT_MIN_WIDTHS: number[];
 };
 const ui = makeMockUi();
 const view = loadRune("view.js", { "@opencode/ui": ui }) as {
-  renderFloatingCard(v: unknown, s: unknown, a: unknown): UiNode;
-  renderRings(v: unknown, s: unknown, a: unknown): UiNode | null;
+  renderQuietCard(v: unknown, s: unknown, a: unknown): UiNode;
+  renderUsagePanel(v: unknown, s: unknown, a: unknown): UiNode;
+  renderHeaderButton(v: unknown, s: unknown, a: unknown): UiNode;
   renderOverlay(v: unknown, s: unknown, a: unknown): UiNode | null;
   renderPopover(v: unknown, s: unknown, a: unknown): UiNode;
   renderSettingsPage(v: unknown, s: unknown, a: unknown): UiNode;
@@ -334,7 +342,7 @@ test("plugin.toml declares the required manifest keys", () => {
   assert.match(top.version ?? "", /^\d+\.\d+\.\d+$/);
   assert.equal(top.contract, "1.17");
   assert.equal(top.entry, "init.js");
-  assert.deepEqual(stores.map((s) => s.name).sort(), ["float-min-width", "show-config-dir", "show-right-rail", "show-titlebar"]);
+  assert.deepEqual(stores.map((s) => s.name).sort(), ["float-min-width", "show-config-dir", "show-right-rail"]);
   for (const s of stores) assert.equal(s.scope, "global");
 });
 
@@ -529,205 +537,247 @@ test("windowPaceFraction, pickPeakWindow and formatShortAge", () => {
   assert.equal(fmt.formatShortAge(undefined, NOW), "");
 });
 
-test("summarizeProviderRing", () => {
-  const snap = populatedSnapshot();
-  const claudeRing = fmt.summarizeProviderRing(snap, "anthropic");
-  assert.deepEqual({ ...claudeRing, window: claudeRing?.window?.id }, { id: "claude", provider: "anthropic", icon: "claude", tooltip: "Centeva · 5h 0% · 7d 69%", percent: 69, window: "seven_day" });
-  const codex = fmt.summarizeProviderRing(snap, "openai");
-  assert.equal(codex?.tooltip, "Codex · 5h 22% · 7d 51%");
-  assert.equal(codex?.percent, 51);
-  assert.equal(codex?.icon, "openai");
-  const agyRing = fmt.summarizeProviderRing(snap, "antigravity");
-  assert.equal(agyRing?.tooltip, "Antigravity · Claude / GPT 5h 100%");
-  assert.equal(agyRing?.percent, 100);
-  assert.equal(fmt.summarizeProviderRing(rotatedSnapshot(), "anthropic")?.tooltip, "Kraken · 5h 3% · 7d 12%");
-
-  // The weekly peak is not hidden behind a quiet 5h window.
-  const agy = { accounts: [{ id: "antigravity:x", provider: "antigravity", windows: [
-    win("g5", 11, HOUR, { group: "Gemini Models", kind: "session", windowDurationMins: 300 }),
-    win("g7", 89, 2 * 24 * HOUR, { group: "Gemini Models", kind: "weekly", windowDurationMins: 10080 }),
-  ] }] };
-  assert.equal(fmt.summarizeProviderRing(agy, "antigravity")?.tooltip, "Antigravity · Gemini 7d 89%");
-  assert.equal(fmt.summarizeProviderRing(agy, "antigravity")?.percent, 89);
-
-  const claudeOnly = { ...snap, accounts: snap.accounts.filter((a) => a.provider === "anthropic") };
-  assert.equal(fmt.summarizeProviderRing(claudeOnly, "openai"), null);
-  assert.equal(fmt.summarizeProviderRing(claudeOnly, "antigravity"), null);
-  assert.equal(fmt.summarizeProviderRing({ accounts: [] }, "anthropic"), null);
-  assert.equal(fmt.summarizeProviderRing(null, "anthropic"), null);
-  assert.equal(fmt.summarizeProviderRing(snap, "other"), null);
-});
-
-test("cardMaxHeight, floatMinWidth and hasChatRoomForFloat", () => {
+test("cardMaxHeight, floatMinWidth and side-panel-aware hasChatRoomForFloat", () => {
   assert.equal(fmt.cardMaxHeight(900), 796);
   assert.equal(fmt.cardMaxHeight(250), 220);
   assert.equal(fmt.cardMaxHeight(0), 560);
   assert.equal(fmt.cardMaxHeight(undefined), 560);
-  assert.equal(fmt.floatMinWidth(undefined), 1340);
-  assert.equal(fmt.floatMinWidth(1180), 1180);
-  assert.equal(fmt.floatMinWidth("wide"), 1340);
-  assert.equal(fmt.floatMinWidth(10), 1340);
-  const room = { width: 1440, sessionId: "ses_1", narrow: false, sidePanel: false, minWidth: 1340 };
-  assert.equal(fmt.hasChatRoomForFloat(room), true);
-  assert.equal(fmt.hasChatRoomForFloat({ ...room, width: 1339 }), false);
-  assert.equal(fmt.hasChatRoomForFloat({ ...room, width: 1200, minWidth: 1180 }), true);
+  assert.equal(fmt.DEFAULT_FLOAT_MIN_WIDTH, 1060);
+  assert.deepEqual([...fmt.FLOAT_MIN_WIDTHS], [960, 1060, 1200, 1360]);
+  assert.equal(fmt.floatMinWidth(undefined), 1060);
+  assert.equal(fmt.floatMinWidth(960), 960);
+  assert.equal(fmt.floatMinWidth(1360), 1360);
+  assert.equal(fmt.floatMinWidth(1340), 1060, "an old saved 1340 falls back to the default");
+  assert.equal(fmt.floatMinWidth(1500), 1060, "an old saved 1500 falls back to the default");
+  assert.equal(fmt.floatMinWidth("wide"), 1060);
+  assert.equal(fmt.effectiveChatWidth(1600, 360), 1240);
+  assert.equal(fmt.effectiveChatWidth(1600, -5), 1600);
+  assert.deepEqual(fmt.cardPin(0), { top: 48, right: 14 });
+  assert.deepEqual(fmt.cardPin(360), { top: 48, right: 374 });
+
+  const room = { width: 1100, sessionId: "ses_1", narrow: false, sideWidth: 0, minWidth: 1060 };
+  assert.equal(fmt.hasChatRoomForFloat(room), true, "a normal wide window shows the card");
+  assert.equal(fmt.hasChatRoomForFloat({ ...room, width: 1059 }), false);
+  assert.equal(fmt.hasChatRoomForFloat({ ...room, width: 1600, sideWidth: 360 }), true, "ultrawide with a side panel still has room");
+  assert.equal(fmt.hasChatRoomForFloat({ ...room, width: 1400, sideWidth: 360 }), false, "the side panel eats the room");
+  assert.equal(fmt.hasChatRoomForFloat({ ...room, width: 1000, minWidth: 960 }), true);
   assert.equal(fmt.hasChatRoomForFloat({ ...room, sessionId: "" }), false);
   assert.equal(fmt.hasChatRoomForFloat({ ...room, sessionId: undefined }), false);
   assert.equal(fmt.hasChatRoomForFloat({ ...room, narrow: true }), false);
-  assert.equal(fmt.hasChatRoomForFloat({ ...room, sidePanel: true }), false);
   assert.equal(fmt.hasChatRoomForFloat(null), false);
 });
 
+test("primaryWindows, quietWindows and header summary", () => {
+  const snap = populatedSnapshot();
+  assert.deepEqual(fmt.primaryWindows(snap.accounts[1]).map((w) => w.id), ["five_hour", "seven_day"], "no Opus/Fable model windows");
+  const fable = { id: "weekly_scoped:fable", kind: "model", label: "Fable · Weekly", usedPercent: 42 };
+  assert.deepEqual(fmt.primaryWindows({ windows: [fable, win("seven_day", 1, HOUR), win("five_hour", 1, HOUR)] }).map((w) => w.id), ["five_hour", "seven_day"]);
+  const agy = snap.accounts[4]!.windows as unknown[];
+  assert.deepEqual(fmt.quietWindows(agy.slice(0, 2)).map((w) => w.id), ["gemini-5h", "gemini-weekly"]);
+  const idle = [win("g5", 0, HOUR, { kind: "session", windowDurationMins: 300 }), win("g7", 0, HOUR, { kind: "weekly", windowDurationMins: 10080 })];
+  assert.deepEqual(fmt.quietWindows(idle).map((w) => w.id), ["g7"], "all-zero groups show only their 7d bar");
+  const half = [win("g5", 0, HOUR, { kind: "session", windowDurationMins: 300 }), win("g7", 12, HOUR, { kind: "weekly", windowDurationMins: 10080 })];
+  assert.deepEqual(fmt.quietWindows(half).map((w) => w.id), ["g7"]);
+  assert.equal(fmt.headerIcon(snap), "claude");
+  assert.equal(fmt.headerHelp(snap), "Subscriptions · Centeva 0% / 69%");
+  assert.equal(fmt.headerIcon(null), "status");
+  assert.equal(fmt.headerHelp(null), "Subscriptions");
+  const codexOnly = { ...snap, accounts: snap.accounts.filter((a) => a.provider === "openai") };
+  assert.equal(fmt.headerIcon(codexOnly), "openai");
+  assert.equal(fmt.headerHelp(codexOnly), "Subscriptions · Codex 22% / 51%");
+});
 function recordingActions() {
   const calls: Array<[string, unknown[]]> = [];
-  const names = ["refresh", "promote", "unpin", "reorder", "setPolicy", "openSettings", "openQuick", "toggleCard", "closeCard", "setShowTitlebar", "setShowRightRail", "setShowConfigDir", "setFloatMinWidth"];
+  const names = ["refresh", "promote", "unpin", "reorder", "setPolicy", "openSettings", "toggleCard", "closeCard", "setShowRightRail", "setShowConfigDir", "setFloatMinWidth", "pressHeaderButton", "openUsagePanel"];
   const actions: Record<string, (...args: unknown[]) => void> = {};
   for (const n of names) actions[n] = (...args: unknown[]) => void calls.push([n, args]);
   return { actions, calls };
 }
 
-test("renderFloatingCard with a populated multi-provider snapshot", () => {
-  const { actions, calls } = recordingActions();
-  const tree = view.renderFloatingCard(mockView, { snapshot: populatedSnapshot(), loading: false, nowMs: NOW, lastCheckedAt: iso(-2 * MIN), maxCardH: 640 }, actions);
-  const { texts, buttons, badges, byKey, rings, icons } = inspect(tree);
-  // A content-sized card pinned in the chat's right margin, never a full-height column.
-  assert.equal(tree.type, "frame");
-  assert.equal(tree.props.key, "pm-float-card");
-  assert.deepEqual(tree.props.pin, { top: 48, right: 16 });
-  assert.equal(tree.props.w, 268);
-  assert.equal(tree.props.h, undefined, "no full-height card");
-  assert.equal(tree.props.maxH, 640);
-  assert.equal(tree.props.shadow, "floating");
-  assert.equal(tree.props.fill, "bg-weak");
-  assert.equal(tree.props.radius, 10);
-  assert.equal(tree.props.clip, true);
-  assert.equal(byKey.get("card-header")?.props.h, 28);
-  assert.equal(byKey.get("pm-card-body")?.props.scrollY, true);
-  assert.equal(byKey.get("pm-card-body")?.props.grow, undefined, "the body hugs its content");
-  // Account names never truncate; the plan tag is what gives way.
-  const names: UiNode[] = [];
-  walk(tree, (n) => { if (n.type === "text" && ["Centeva", "Kraken", "Rynfar"].includes(String(n.props.content))) names.push(n); });
-  assert.equal(names.length, 3);
-  for (const n of names) {
-    assert.equal(n.props.shrink, false, `${String(n.props.content)} must not shrink`);
-    assert.notEqual(n.props.truncate, true);
-  }
-  const active = byKey.get("active-centeva");
-  assert.equal(active?.props.px, 3, "the Active tag stays compact");
-  for (const t of ["Subscriptions", "2m", "Centeva", "Kraken", "Rynfar", "Codex", "5h", "7d", "Opus", "Gemini", "Claude / GPT", "Team 5x", "Max 20x", "Pro", "Active", "×"]) {
-    assert.ok(texts.includes(t), `rail is missing "${t}"`);
-  }
-  for (const t of ["CLAUDE", "OPENAI", "ANTIGRAVITY", "RECENT", "Auto ↺", "2 cr"]) {
-    assert.ok(texts.includes(t), `rail is missing section text "${t}"`);
-  }
-  assert.ok(texts.includes("1h 30m"), "countdown is shown without a prefix");
-  assert.ok(!texts.some((t) => t.includes("@example.com")), "emails stay out of the rail");
-  assert.equal(buttons.length, 0, "the rail uses icon buttons and micro controls only");
-  assert.equal(badges.length, 0);
-  assert.equal(rings.length, 6, "every account and Antigravity group has a progress ring");
-  assert.ok(rings.every((r) => r.props.size === 11));
-  // No nested cards: the only frame is the rail itself.
-  const frames: UiNode[] = [];
-  walk(tree, (n) => { if (n.type === "frame") frames.push(n); });
-  assert.equal(frames.length, 1, "the card is the only frame");
-  // Only the 3 latest lifecycle events.
-  assert.ok(texts.includes("Rotated to Kraken"));
-  assert.ok(!texts.includes("Centeva 5h exhausted"));
-  for (const t of ["…/claude-accounts/centeva", "~/.codex", "~/.gemini/antigravity"]) {
-    assert.ok(texts.includes(t), `rail is missing config dir "${t}"`);
-  }
-  assert.deepEqual(icons, ["claude", "openai", "antigravity"]);
-  // The active account gets the subtle highlight; meters carry an even-use pace tick.
-  assert.equal(byKey.get("claude-centeva")?.props.fill, "surface-1");
-  assert.equal(byKey.get("claude-centeva")?.props.mx, -6);
-  assert.equal(byKey.get("claude-kraken")?.props.fill, undefined);
-  const centevaMeters = inspect(byKey.get("claude-centeva"));
-  assert.ok(centevaMeters.byKey.has("pace"), "5h window resetting in 4h shows a pace tick");
-  assert.equal(byKey.get("up-centeva")?.props.onPress, undefined, "top account cannot move up");
-  assert.equal(byKey.get("promote-centeva"), undefined);
+const FABLE = { id: "weekly_scoped:fable", kind: "model", label: "Fable · Weekly", usedPercent: 15, resetsAt: iso(2 * 24 * HOUR), exhausted: false };
 
+// The populated snapshot with a used Fable window on the active Centeva account.
+function fableSnapshot() {
+  const s = populatedSnapshot();
+  return { ...s, accounts: s.accounts.map((a) => (a.slug === "centeva" ? { ...a, windows: [...(a.windows as unknown[]), FABLE] } : a)) };
+}
+
+const RING_KEY = /^pm-ring/;
+const assertNoRings = (tree: unknown): void => {
+  if (tree == null) return;
+  const { byKey } = inspect(tree);
+  assert.ok(!byKey.has("pm-rings"), "no bottom-left ring row");
+  assert.ok(![...byKey.keys()].some((k) => RING_KEY.test(k)), "no pm-ring-* buttons");
+};
+
+test("renderUsagePanel shows every account, rotation controls, config paths, Fable and Recent", () => {
+  const { actions, calls } = recordingActions();
+  const tree = view.renderUsagePanel(mockView, { snapshot: fableSnapshot(), loading: false, nowMs: NOW, lastCheckedAt: iso(-2 * MIN), width: 320 }, actions);
+  const { texts, buttons, byKey, icons } = inspect(tree);
+  assert.equal(tree.props.key, "pm-usage");
+  assert.equal(tree.props.h, "full");
+  assert.equal(byKey.get("usage-header")?.props.h, 32);
+  assert.equal(byKey.get("pm-usage-body")?.props.scrollY, true);
+  assert.equal(byKey.get("pm-usage-content")?.props.maxW, 340, "capped when narrow");
+  assert.ok(!byKey.has("pm-usage-columns"), "one column when narrow");
+  for (const t of ["Usage", "2m", "Centeva", "Kraken", "Rynfar", "Codex", "Gemini", "Claude / GPT", "5h", "7d", "Opus", "Fable", "Team 5x", "Max 20x", "Pro", "Active", "Use", "↑", "↓"]) {
+    assert.ok(texts.includes(t), `Usage panel is missing "${t}"`);
+  }
+  for (const t of ["CLAUDE", "OPENAI", "ANTIGRAVITY", "RECENT", "Auto ↺", "2 cr"]) assert.ok(texts.includes(t), `Usage panel is missing "${t}"`);
+  for (const t of ["…/claude-accounts/centeva", "…/claude-accounts/kraken", "…/claude-accounts/rynfar", "~/.codex", "~/.gemini/antigravity"]) {
+    assert.ok(texts.includes(t), `Usage panel is missing config dir "${t}"`);
+  }
+  // Up to 6 recent events.
+  assert.ok(texts.includes("Codex probe failed"));
+  assert.ok(!texts.includes("Policy updated"));
+  assert.ok(!texts.some((t) => t.includes("@example.com")), "emails stay out of the panel");
+  assert.equal(buttons.length, 0, "icon buttons and micro controls only");
+  assert.deepEqual(icons, ["claude", "openai", "antigravity"]);
+  assert.equal(byKey.get("claude-centeva")?.props.fill, "surface-1");
+  assert.equal(byKey.get("up-centeva")?.props.onPress, undefined, "top account cannot move up");
   (byKey.get("up-kraken")?.props.onPress as () => void)();
   (byKey.get("promote-rynfar")?.props.onPress as () => void)();
   (byKey.get("refresh")?.props.onPress as () => void)();
   (byKey.get("open-settings")?.props.onPress as () => void)();
-  (byKey.get("card-close")?.props.onPress as () => void)();
   assert.deepEqual(calls, [
     ["reorder", [["kraken", "centeva", "rynfar"]]],
     ["promote", ["rynfar"]],
     ["refresh", []],
     ["openSettings", []],
-    ["closeCard", []],
   ]);
-  assert.equal(view.renderFloatingCard(mockView, { snapshot: populatedSnapshot(), nowMs: NOW }, actions).props.maxH, 560, "default height cap");
 
-  const hidden = inspect(view.renderFloatingCard(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, showConfigDir: false }, actions));
+  // Two columns when wide: Claude left; OpenAI, Antigravity and Recent right.
+  const wide = inspect(view.renderUsagePanel(mockView, { snapshot: fableSnapshot(), nowMs: NOW, width: 640 }, actions));
+  assert.ok(wide.byKey.has("pm-usage-columns"));
+  const left = inspect(wide.byKey.get("pm-usage-left"));
+  const right = inspect(wide.byKey.get("pm-usage-right"));
+  assert.ok(left.texts.includes("CLAUDE") && left.texts.includes("Kraken") && !left.texts.includes("OPENAI"));
+  assert.ok(right.texts.includes("OPENAI") && right.texts.includes("ANTIGRAVITY") && right.texts.includes("RECENT") && !right.texts.includes("Kraken"));
+
+  const hidden = inspect(view.renderUsagePanel(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, showConfigDir: false }, actions));
   assert.ok(!hidden.texts.some((t) => t.includes("claude-accounts") || t === "~/.codex" || t === "~/.gemini/antigravity"));
 });
 
-test("renderFloatingCard empty, loading and unreachable states", () => {
-  const { actions } = recordingActions();
-  const unreachable = inspect(view.renderFloatingCard(mockView, { snapshot: null, loading: false, error: "Not Found", nowMs: NOW }, actions));
-  assert.ok(unreachable.texts.includes("Server plugin not loaded"));
-  assert.ok(unreachable.texts.some((t) => t.includes('"plugins"') && t.includes("/reload")));
-  assert.ok(unreachable.buttons.some((b) => b.props.text === "Retry"));
-  const loading = inspect(view.renderFloatingCard(mockView, { snapshot: null, loading: true, nowMs: NOW }, actions));
-  assert.ok(loading.byKey.has("loading"));
-  const empty = inspect(view.renderFloatingCard(mockView, { snapshot: { accounts: [], policy: POLICY }, nowMs: NOW }, actions));
-  assert.ok(empty.texts.includes("No subscription accounts detected yet."));
-  assert.ok(inspect(view.renderFloatingCard(mockView, undefined, undefined)).texts.includes("Server plugin not loaded"));
+test("renderQuietCard is a quiet HUD: active Claude, OpenAI and Antigravity primary windows only", () => {
+  const { actions, calls } = recordingActions();
+  const tree = view.renderQuietCard(mockView, { snapshot: fableSnapshot(), loading: false, nowMs: NOW, lastCheckedAt: iso(-2 * MIN), maxCardH: 640 }, actions);
+  const { texts, buttons, byKey, rings, icons } = inspect(tree);
+  assert.equal(tree.type, "frame");
+  assert.equal(tree.props.key, "pm-float-card");
+  assert.deepEqual(tree.props.pin, { top: 48, right: 14 });
+  assert.equal(tree.props.w, 224);
+  assert.equal(tree.props.h, undefined, "content-sized");
+  assert.equal(tree.props.maxH, 640);
+  assert.equal(tree.props.radius, 10);
+  assert.equal(tree.props.fill, "bg-base");
+  assert.equal(tree.props.border, "border-weak");
+  assert.equal(tree.props.borderWidth, 0.5);
+  assert.equal(tree.props.shadow, "raised");
+  assert.equal(tree.props.opacity, 0.94);
+  assert.equal(tree.props.clip, true);
+  const header = byKey.get("card-header");
+  assert.equal(header?.props.h, 24);
+  assert.equal(header?.props.px, 8);
+  const body = byKey.get("pm-card-body");
+  assert.equal(body?.props.scrollY, true);
+  assert.deepEqual([body?.props.px, body?.props.py, body?.props.gap], [8, 6, 6]);
+  for (const t of ["Limits", "2m", "Centeva", "Codex", "Gemini", "Claude / GPT", "5h", "7d", "0%", "69%", "↗", "×"]) assert.ok(texts.includes(t), `quiet card is missing "${t}"`);
+  for (const t of ["Kraken", "Rynfar", "↑", "↓", "Use", "Active", "Pinned", "Fable", "Opus", "RECENT", "Recent", "Auto ↺", "2 cr", "CLAUDE", "OPENAI", "Subscriptions"]) {
+    assert.ok(!texts.includes(t), `quiet card must not show "${t}"`);
+  }
+  assert.ok(!texts.some((t) => t.includes("claude-accounts") || t === "~/.codex" || t === "~/.gemini/antigravity"), "no config paths");
+  assert.ok(!texts.some((t) => t.includes("Rotated") || t.includes("returned") || t.includes("probe failed")), "no lifecycle events");
+  assert.equal(buttons.length, 0);
+  assert.equal(rings.length, 0, "bars only, no rings");
+  assert.deepEqual(icons, ["claude", "openai", "antigravity", "antigravity"]);
+  // Tight meter rows.
+  const meter = byKey.get("q-win-five_hour");
+  assert.ok(meter);
+  assert.deepEqual([meter.props.h, meter.props.gap, meter.props.pl], [13, 5, 0]);
+  assert.deepEqual((meter.children as UiNode[]).map((c) => c.props.w ?? c.props.grow), [22, 1, 26, 36]);
+  assert.ok(inspect(meter).byKey.has("pace"), "pace tick on the 5h bar");
+  const refresh = byKey.get("refresh");
+  assert.equal(refresh?.type, "iconButton");
+  assert.equal(refresh?.props.variant, "ghost");
+  assert.equal(refresh?.props.size, "small");
+  assert.equal(byKey.get("card-expand")?.props.help, "Open full Usage panel");
+  (byKey.get("card-expand")?.props.onPress as () => void)();
+  (refresh?.props.onPress as () => void)();
+  (byKey.get("card-close")?.props.onPress as () => void)();
+  assert.deepEqual(calls.map((c) => c[0]), ["openUsagePanel", "refresh", "closeCard"]);
+
+  // Pinned clear of an open side panel; default height cap.
+  assert.deepEqual(view.renderQuietCard(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, cardRight: 374 }, actions).props.pin, { top: 48, right: 374 });
+  assert.equal(view.renderQuietCard(mockView, { snapshot: populatedSnapshot(), nowMs: NOW }, actions).props.maxH, 560);
+
+  // Antigravity groups at 0% show only their 7d bar.
+  const snap = populatedSnapshot();
+  const idleAgy = {
+    ...snap,
+    accounts: snap.accounts.map((a) =>
+      a.provider === "antigravity"
+        ? { ...a, windows: [
+            win("i5", 0, 3 * HOUR, { group: "Claude and GPT models", kind: "session", windowDurationMins: 300 }),
+            win("i7", 0, 6 * 24 * HOUR, { group: "Claude and GPT models", kind: "weekly", windowDurationMins: 10080 }),
+          ] }
+        : a,
+    ),
+  };
+  const idle = inspect(view.renderQuietCard(mockView, { snapshot: idleAgy, nowMs: NOW }, actions));
+  assert.ok(idle.byKey.has("q-win-i7") && !idle.byKey.has("q-win-i5"));
+
+  // Rotated: the quiet card follows the active account.
+  const rotated = inspect(view.renderQuietCard(mockView, { snapshot: rotatedSnapshot(), nowMs: NOW }, actions));
+  assert.ok(rotated.texts.includes("Kraken") && !rotated.texts.includes("Centeva"));
 });
 
-test("renderRings and renderOverlay", () => {
-  const { actions, calls } = recordingActions();
-  const row = view.renderRings(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, pressedRing: "openai" }, actions);
-  assert.ok(row);
-  assert.equal(row.type, "row", "rings sit in a horizontal row");
-  assert.deepEqual(row.props.pin, { left: 12, bottom: 10 });
-  assert.deepEqual(row.children.map((c) => (c as UiNode).props.key), ["pm-ring-claude", "pm-ring-openai", "pm-ring-antigravity"]);
-  const info = inspect(row);
-  assert.equal(info.rings.length, 3);
-  assert.deepEqual(info.rings.map((r) => r.props.percentage), [69, 51, 100]);
-  assert.ok(info.rings.every((r) => r.props.size === 22 && r.props.strokeWidth === 1.1 && r.props.track === "surface-4"));
-  assert.deepEqual(info.rings.map((r) => r.props.progress), ["icon-base", "icon-base", "status-danger"]);
-  assert.deepEqual(info.icons, ["claude", "openai", "antigravity"]);
-  for (const c of row.children as UiNode[]) {
-    assert.equal(c.props.w, 24);
-    assert.equal(c.props.h, 24);
-    assert.equal(c.props.radius, 12);
-    assert.equal(c.props.role, "button");
-    assert.equal(c.props.center, true);
-    assert.equal(c.props.helpSide, "top");
-    assert.equal(c.children.length, 2);
-    assert.equal((c.children[0] as UiNode).type, "progressCircle");
-    const iconBox = c.children[1] as UiNode;
-    assert.deepEqual(iconBox.props.pin, { left: 0, right: 0, top: 0, bottom: 0 }, "the logo is centered inside the ring");
-    assert.equal((iconBox.children[0] as UiNode).props.size, 10);
+test("renderQuietCard and renderUsagePanel empty, loading and unreachable states", () => {
+  const { actions } = recordingActions();
+  for (const render of [view.renderQuietCard, view.renderUsagePanel]) {
+    const unreachable = inspect(render(mockView, { snapshot: null, loading: false, error: "Not Found", nowMs: NOW }, actions));
+    assert.ok(unreachable.texts.includes("Server plugin not loaded"));
+    assert.ok(unreachable.texts.some((t) => t.includes('"plugins"') && t.includes("/reload")));
+    assert.ok(unreachable.buttons.some((b) => b.props.text === "Retry"));
+    assert.ok(inspect(render(mockView, { snapshot: null, loading: true, nowMs: NOW }, actions)).byKey.has("loading"));
+    assert.ok(inspect(render(mockView, { snapshot: { accounts: [], policy: POLICY }, nowMs: NOW }, actions)).texts.includes("No subscription accounts detected yet."));
+    assert.ok(inspect(render(mockView, undefined, undefined)).texts.includes("Server plugin not loaded"));
   }
-  assert.equal(info.byKey.get("pm-ring-claude")?.props.help, "Centeva · 5h 0% · 7d 69%");
-  assert.equal(info.byKey.get("pm-ring-openai")?.props.help, "Codex · 5h 22% · 7d 51%");
-  assert.equal(info.byKey.get("pm-ring-openai")?.props.fill, "surface-selected", "the ring that opened the popover shows pressed");
-  assert.equal(info.byKey.get("pm-ring-claude")?.props.fill, undefined);
-  (info.byKey.get("pm-ring-antigravity")?.props.onPress as () => void)();
-  assert.deepEqual(calls, [["openQuick", ["antigravity"]]]);
+});
 
-  // Before the first snapshot: one faint Claude ring. Providers without accounts are omitted.
-  const pending = inspect(view.renderRings(mockView, { snapshot: null, loading: true }, actions));
-  assert.deepEqual([...pending.byKey.keys()].filter((k) => k.startsWith("pm-ring-") && !k.startsWith("pm-ring-icon")), ["pm-ring-claude"]);
-  assert.equal(pending.byKey.get("pm-ring-claude")?.props.opacity, 0.6);
+test("renderOverlay draws only the quiet card, never bottom-left rings", () => {
+  const { actions } = recordingActions();
   const snap = populatedSnapshot();
-  const claudeOnly = inspect(view.renderRings(mockView, { snapshot: { ...snap, accounts: snap.accounts.filter((a) => a.provider === "anthropic") } }, actions));
-  assert.equal(claudeOnly.rings.length, 1);
-
-  // The overlay root covers the window without fill or press handler.
-  const overlay = view.renderOverlay(mockView, { snapshot: snap, nowMs: NOW, showRings: true, cardVisible: true, maxCardH: 600 }, actions);
+  const overlay = view.renderOverlay(mockView, { snapshot: snap, nowMs: NOW, cardVisible: true, maxCardH: 600, cardRight: 14 }, actions);
   assert.ok(overlay);
   assert.equal(overlay.props.key, "pm-overlay");
   assert.equal(overlay.props.fill, undefined);
   assert.equal(overlay.props.onPress, undefined);
-  assert.deepEqual(overlay.children.map((c) => (c as UiNode).props.key), ["pm-rings", "pm-float-card"]);
-  const ringsOnly = view.renderOverlay(mockView, { snapshot: snap, showRings: true, cardVisible: false }, actions);
-  assert.equal(ringsOnly?.children[1], null);
-  assert.equal(view.renderOverlay(mockView, { snapshot: snap, showRings: false, cardVisible: false }, actions), null);
+  assert.deepEqual(overlay.children.map((c) => (c as UiNode).props.key), ["pm-float-card"]);
+  assertNoRings(overlay);
+  assert.equal(view.renderOverlay(mockView, { snapshot: snap, cardVisible: false }, actions), null);
+  assert.equal(view.renderOverlay(mockView, undefined, actions), null);
+  assert.equal((view as Record<string, unknown>).renderRings, undefined, "renderRings is gone");
+  assert.equal((view as Record<string, unknown>).ringItems, undefined, "ringItems is gone");
+  assert.equal((format as Record<string, unknown>).summarizeProviderRing, undefined, "summarizeProviderRing is gone");
+});
+
+test("renderHeaderButton", () => {
+  const { actions, calls } = recordingActions();
+  const btn = view.renderHeaderButton(mockView, { snapshot: populatedSnapshot(), headerPressed: true }, actions);
+  assert.equal(btn.type, "iconButton");
+  assert.equal(btn.props.key, "pm-header-btn");
+  assert.equal(btn.props.icon, "claude");
+  assert.equal(btn.props.label, "Subscriptions");
+  assert.equal(btn.props.variant, "ghost");
+  assert.equal(btn.props.size, "small");
+  assert.equal(btn.props.pressed, true);
+  assert.equal(btn.props.help, "Subscriptions · Centeva 0% / 69%");
+  (btn.props.onPress as () => void)();
+  assert.deepEqual(calls, [["pressHeaderButton", []]]);
+  const pending = view.renderHeaderButton(mockView, { snapshot: null }, actions);
+  assert.equal(pending.props.icon, "status");
+  assert.equal(pending.props.pressed, false);
+  assert.equal(pending.props.help, "Subscriptions");
 });
 
 test("renderPopover", () => {
@@ -735,42 +785,41 @@ test("renderPopover", () => {
   const tree = view.renderPopover(mockView, { snapshot: rotatedSnapshot(), nowMs: NOW }, actions);
   assert.equal(tree.props.w, "full", "the popover fills its host frame");
   const populated = inspect(tree);
-  assert.ok(populated.texts.includes("Kraken") && populated.texts.includes("Centeva"));
+  assert.ok(populated.texts.includes("Kraken") && populated.texts.includes("Centeva") && populated.texts.includes("Rynfar"));
   assert.ok(populated.texts.includes("5h 100% · 7d 70%"));
-  assert.ok(populated.texts.includes("Active"));
-  assert.equal(populated.byKey.get("pop-card")?.props.text, "Show card");
+  assert.ok(populated.texts.includes("Active") && populated.texts.includes("Use"));
+  assert.equal(populated.byKey.get("pop-all")?.props.text, "All accounts");
+  assert.equal(populated.byKey.has("pop-card"), false, "no card toggle in the popover");
   assert.equal(populated.byKey.get("pop-settings")?.type, "iconButton");
-  const full = inspect(view.renderPopover(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, cardVisible: true, cardRoom: true }, actions));
+  const footer = populated.byKey.get("pop-actions")!;
+  assert.deepEqual((footer.children as UiNode[]).map((c) => c.props.key ?? c.type), ["pop-refresh", "spacer", "pop-all", "pop-settings"]);
+  const full = inspect(view.renderPopover(mockView, { snapshot: populatedSnapshot(), nowMs: NOW }, actions));
   assert.ok(full.texts.includes("Codex") && full.texts.includes("Gemini") && full.texts.includes("Claude / GPT"));
-  assert.equal(full.byKey.get("pop-card")?.props.text, "Hide card");
-  assert.equal(full.byKey.get("pop-card")?.props.disabled, false);
-  const cramped = inspect(view.renderPopover(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, cardVisible: false, cardRoom: false }, actions));
-  assert.equal(cramped.byKey.get("pop-card")?.props.disabled, true, "no card toggle without room for it");
   assert.ok(full.texts.includes("1h 30m"));
   assert.equal(full.rings.length, 6);
   assert.deepEqual(full.icons, ["claude", "openai", "antigravity", "antigravity"]);
-  // Antigravity rows show the peak window (Gemini 7d 30% beats 5h 10%) with a window tag.
   const gemini = inspect(full.byKey.get("pop-antigravity:default-Gemini Models"));
   assert.ok(gemini.texts.includes("30%") && gemini.texts.includes("7d"));
   (populated.byKey.get("pop-promote-centeva")?.props.onPress as () => void)();
   (populated.byKey.get("pop-refresh")?.props.onPress as () => void)();
-  (populated.byKey.get("pop-card")?.props.onPress as () => void)();
+  (populated.byKey.get("pop-all")?.props.onPress as () => void)();
   (populated.byKey.get("pop-settings")?.props.onPress as () => void)();
-  assert.deepEqual(calls.map((c) => c[0]), ["promote", "refresh", "toggleCard", "openSettings"]);
+  assert.deepEqual(calls.map((c) => c[0]), ["promote", "refresh", "openUsagePanel", "openSettings"]);
   const empty = inspect(view.renderPopover(mockView, { snapshot: null, error: "down", nowMs: NOW }, actions));
   assert.ok(empty.texts.includes("Server plugin not loaded"));
 });
+
 test("renderSettingsPage", () => {
   const { actions, calls } = recordingActions();
   const snap = populatedSnapshot();
-  const tree = view.renderSettingsPage(mockView, { snapshot: { ...snap, policy: { ...POLICY, pinnedClaudeAccount: "kraken" } }, nowMs: NOW, showTitlebar: true, showRightRail: false }, actions);
+  const tree = view.renderSettingsPage(mockView, { snapshot: { ...snap, policy: { ...POLICY, pinnedClaudeAccount: "kraken" } }, nowMs: NOW, showRightRail: false }, actions);
   const lists: string[] = [];
   walk(tree, (n) => {
     if (n.type === "settingsList") lists.push(String(n.props.title));
   });
   assert.deepEqual(lists, ["Rotation policy", "Claude priority order", "Rune UI visibility"]);
   const { switches, buttons } = inspect(tree);
-  assert.equal(switches.length, 5);
+  assert.equal(switches.length, 4);
   (switches[0]!.props.onChange as (e: unknown) => void)({ checked: false });
   (buttons.find((b) => b.props.key === "threshold-95")?.props.onPress as () => void)();
   (buttons.find((b) => b.props.key === "poll-300")?.props.onPress as () => void)();
@@ -789,14 +838,16 @@ test("renderSettingsPage", () => {
   walk(tree, (n) => {
     if (n.type === "settingsRow" && String(n.props.id).startsWith("show-")) visibilityIds.push(String(n.props.id));
   });
-  assert.deepEqual(visibilityIds, ["show-right-rail", "show-titlebar", "show-config-dir"]);
+  assert.deepEqual(visibilityIds, ["show-right-rail", "show-config-dir"], "no bottom-left rings setting");
   assert.equal(buttons.find((b) => b.props.key === "threshold-100")?.props.variant, "primary");
-  assert.equal(buttons.find((b) => b.props.key === "float-min-1340")?.props.variant, "primary", "1340 is the default auto-hide width");
-  (buttons.find((b) => b.props.key === "float-min-1500")?.props.onPress as () => void)();
-  assert.deepEqual(calls[calls.length - 1], ["setFloatMinWidth", [1500]]);
+  assert.deepEqual(buttons.filter((b) => String(b.props.key).startsWith("float-min-")).map((b) => b.props.text), ["960", "1060", "1200", "1360"]);
+  assert.equal(buttons.find((b) => b.props.key === "float-min-1060")?.props.variant, "primary", "1060 is the default auto-hide width");
+  (buttons.find((b) => b.props.key === "float-min-1360")?.props.onPress as () => void)();
+  assert.deepEqual(calls[calls.length - 1], ["setFloatMinWidth", [1360]]);
   const titles: string[] = [];
   walk(tree, (n) => { if (n.type === "settingsRow") titles.push(String(n.props.title)); });
-  for (const t of ["Floating chat card (auto on wide)", "Auto-hide width", "Bottom-left provider rings", "Show config paths"]) assert.ok(titles.includes(t), `settings missing ${t}`);
+  for (const t of ["Quiet floating card (auto on wide)", "Auto-hide width", "Show config paths"]) assert.ok(titles.includes(t), `settings missing ${t}`);
+  assert.ok(!titles.includes("Bottom-left provider rings"));
 
   const offline = inspect(view.renderSettingsPage(mockView, { snapshot: null, nowMs: NOW }, actions));
   assert.ok(offline.switches.slice(0, 2).every((s) => s.props.disabled === true));
@@ -807,7 +858,7 @@ test("renderSettingsPage", () => {
   });
   assert.ok(settingsDescs.includes("Team 5x · centeva@example.com · ~/.config/opencode/claude-accounts/centeva"));
   assert.ok(settingsDescs.some((d) => d.startsWith("Max 20x · kraken@example.com · ~/.config/opencode/claude-accounts/kraken")));
-  (switches[4]!.props.onChange as (e: unknown) => void)({ checked: false });
+  (switches[3]!.props.onChange as (e: unknown) => void)({ checked: false });
   assert.deepEqual(calls[calls.length - 1], ["setShowConfigDir", [false]]);
 });
 
@@ -820,9 +871,10 @@ interface Harness {
   toasts: unknown[];
   delays: number[];
   popoverCalls: Array<[string, unknown]>;
+  layoutCalls: Array<[string, unknown]>;
   popover: { open: boolean };
   hot: { save?: () => unknown; load?: (s: unknown) => void };
-  layout: { narrow: boolean; panels: Record<string, string> };
+  layout: { narrow: boolean; panels: Record<string, string>; sideWidth: number };
   routed: { session: { id: string } | null };
   settle(): Promise<void>;
 }
@@ -849,9 +901,10 @@ function setupInit(rpc: (method: string) => Promise<unknown>, storeDefaults: Rec
   const toasts: unknown[] = [];
   const pending: Array<Promise<unknown>> = [];
   const popoverCalls: Array<[string, unknown]> = [];
+  const layoutCalls: Array<[string, unknown]> = [];
   const popover = { open: false };
   const hot: Harness["hot"] = {};
-  const layout: Harness["layout"] = { narrow: false, panels: {} };
+  const layout: Harness["layout"] = { narrow: false, panels: {}, sideWidth: 360 };
   const routed: Harness["routed"] = { session: { id: "ses_chat" } };
   const store = (name: string, initial: unknown) => {
     let v = name in storeDefaults ? storeDefaults[name] : initial;
@@ -872,8 +925,11 @@ function setupInit(rpc: (method: string) => Promise<unknown>, storeDefaults: Rec
       Connected: signal(),
     },
     Layout: {
-      OpenSettings: (id: string) => void popoverCalls.push(["OpenSettings", id]),
+      OpenSettings: (id: string) => void layoutCalls.push(["OpenSettings", id]),
+      OpenPanel: (id: string) => void layoutCalls.push(["OpenPanel", id]),
+      TogglePanel: (id: string) => void layoutCalls.push(["TogglePanel", id]),
       Narrow: () => layout.narrow,
+      SideWidth: () => layout.sideWidth,
       StoredPanels: (sid?: string) => {
         assert.equal(sid, routed.session?.id);
         return Object.keys(layout.panels);
@@ -944,6 +1000,7 @@ function setupInit(rpc: (method: string) => Promise<unknown>, storeDefaults: Rec
     toasts,
     delays,
     popoverCalls,
+    layoutCalls,
     popover,
     hot,
     layout,
@@ -965,181 +1022,205 @@ const probe = async (h: Harness, width: number, height = 900): Promise<void> => 
   assert.equal(out, null, "the window.right probe never allocates a sidebar");
   await h.settle();
 };
-const renderOverlay = (h: Harness): UiNode | null =>
-  (slot(h, "window.overlay").render as (v: unknown, p: unknown) => UiNode | null)(mockView, { server: "local" });
-const overlayKeys = (h: Harness): string[] => {
-  const tree = renderOverlay(h);
-  return tree ? (tree.children.filter(Boolean) as UiNode[]).map((c) => String(c.props.key)) : [];
-};
-const ringKeys = (h: Harness): string[] => {
-  const tree = renderOverlay(h);
-  const row = tree ? (tree.children.find((c) => c && (c as UiNode).props.key === "pm-rings") as UiNode | undefined) : undefined;
-  return row ? row.children.map((c) => String((c as UiNode).props.key)) : [];
+const renderOverlay = (h: Harness): UiNode | null => {
+  const tree = (slot(h, "window.overlay").render as (v: unknown, p: unknown) => UiNode | null)(mockView, { server: "local" });
+  assertNoRings(tree);
+  return tree;
 };
 const findCard = (h: Harness): UiNode | undefined => {
   const tree = renderOverlay(h);
   return tree ? (tree.children.find((c) => c && (c as UiNode).props.key === "pm-float-card") as UiNode | undefined) : undefined;
 };
-const pressRing = (h: Harness, id: string): void => {
-  const tree = renderOverlay(h);
-  assert.ok(tree);
-  const node = inspect(tree).byKey.get(`pm-ring-${id}`);
-  assert.ok(node, `ring ${id} is drawn`);
-  (node.props.onPress as () => void)();
-};
+const headerBtn = (h: Harness): UiNode => (slot(h, "session.header").render as (v: unknown, p: unknown) => UiNode)(mockView, {});
+const pressHeader = (h: Harness): void => (headerBtn(h).props.onPress as () => void)();
+const renderPopoverTree = (h: Harness): UiNode => (h.contributions.popover![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {});
+const renderPanel = (h: Harness, width: number): UiNode => (h.contributions.panel![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, { width, height: 800 });
+const command = (h: Harness, id: string): (() => void) => h.contributions.command!.find((c) => c.id === id)!.run as () => void;
+const HEADER_SPEC = { id: "quick", anchorKey: "pm-header-btn", triggerKey: "pm-header-btn", side: "bottom", align: "end", gap: 6 };
 
 test("init.js unwraps { output: snapshot } envelope from /api/rpc", async () => {
   const snapshot = populatedSnapshot();
   const h = setupInit(async () => ({ ok: true, status: 200, json: { output: snapshot }, text: "" }));
   await h.settle();
-  const tree = renderOverlay(h);
-  assert.ok(tree);
-  assert.equal(inspect(tree).byKey.get("pm-ring-claude")?.props.help, "Centeva · 5h 0% · 7d 69%");
+  assert.equal(headerBtn(h).props.help, "Subscriptions · Centeva 0% / 69%");
 });
 
-test("init.js registers overlay rings, a floating card, a quick popover, settings and two commands", async () => {
+test("init.js registers a header button, the quiet card overlay, a Usage panel, a quick popover, settings and three commands", async () => {
   const snapshot = populatedSnapshot();
   const h = setupInit(async () => ({ ok: true, status: 200, json: { data: snapshot }, text: "" }));
   const { contributions } = h;
 
-  // Before the first snapshot: one placeholder Claude ring, no card.
-  assert.deepEqual(ringKeys(h), ["pm-ring-claude"]);
-  assert.equal(findCard(h), undefined);
+  // Before the first snapshot: a status-icon header button and nothing over the chat.
+  assert.equal(headerBtn(h).props.icon, "status");
+  assert.equal(renderOverlay(h), null);
   await h.settle();
 
-  assert.equal(contributions.titlebar, undefined, "no sidebar-footer titlebar items");
-  assert.equal(contributions.panel, undefined, "no side panel");
+  assert.equal(contributions.titlebar, undefined, "no titlebar items");
   assert.equal(contributions.pill, undefined, "nothing above the composer");
+  assert.equal(contributions.panel?.length, 1);
+  const panel = contributions.panel![0]!;
+  assert.deepEqual([panel.id, panel.title, panel.icon, panel.width], ["usage", "Usage", "claude", 320]);
   assert.deepEqual(contributions.popover?.map((c) => c.id), ["quick"]);
   assert.equal(contributions.popover?.[0]?.width, 288);
-  assert.equal(contributions.slot?.length, 2);
+  assert.equal(contributions.slot?.length, 3);
   assert.equal(slot(h, "window.right").id, "size-probe");
   assert.equal(slot(h, "window.overlay").id, "overlay");
+  assert.equal(slot(h, "session.header").id, "header-button");
+  assert.equal(slot(h, "session.header").order, 30);
   assert.equal(contributions.settings?.length, 1);
-  assert.deepEqual(contributions.command?.map((c) => c.id), ["toggle-card", "refresh"]);
+  assert.deepEqual(contributions.command?.map((c) => c.id), ["toggle-usage", "toggle-card", "refresh"]);
   assert.equal((contributions.command?.[0]?.slash as { name: string }).name, "providers");
   assert.equal(contributions.command?.[0]?.bind, "mod+shift+u");
   assert.deepEqual(h.delays, [30]);
   assert.deepEqual(h.rpcCalls[0], ["provider-manager", "getSnapshot", { refreshIfStale: true }]);
 
-  // Three rings at bottom-left; the overlay root has no fill or press handler.
-  assert.deepEqual(ringKeys(h), ["pm-ring-claude", "pm-ring-openai", "pm-ring-antigravity"]);
-  const root = renderOverlay(h)!;
-  assert.equal(root.props.key, "pm-overlay");
-  assert.equal(root.props.fill, undefined);
-  assert.equal(root.props.onPress, undefined);
-  const ringInfo = inspect(root);
-  assert.deepEqual(ringInfo.rings.map((r) => r.props.percentage), [69, 51, 100]);
+  const btn = headerBtn(h);
+  assert.equal(btn.props.key, "pm-header-btn");
+  assert.equal(btn.props.icon, "claude");
+  assert.equal(btn.props.help, "Subscriptions · Centeva 0% / 69%");
+  assert.equal(btn.props.pressed, false);
 
-  // Clicking a ring toggles the quick popover anchored to that ring; only it shows pressed.
-  pressRing(h, "openai");
-  assert.deepEqual(h.popoverCalls[0], ["Toggle", { id: "quick", anchorKey: "pm-ring-openai", triggerKey: "pm-ring-openai", side: "top", align: "start", gap: 8 }]);
-  assert.equal(inspect(renderOverlay(h)).byKey.get("pm-ring-openai")?.props.fill, "surface-selected");
-  // Clicking another ring while open moves the popover rather than closing it.
-  pressRing(h, "claude");
-  assert.equal(h.popoverCalls[1]![0], "Open");
-  assert.equal((h.popoverCalls[1]![1] as { anchorKey: string }).anchorKey, "pm-ring-claude");
-  // Clicking the same ring again closes it.
-  pressRing(h, "claude");
-  assert.equal(h.popoverCalls[2]![0], "Toggle");
+  // No room (window too narrow): no card, and the header button toggles the quick popover below it.
+  await probe(h, 1000);
+  assert.equal(renderOverlay(h), null, "the overlay is null while the card is hidden");
+  pressHeader(h);
+  assert.deepEqual(h.popoverCalls[0], ["Toggle", HEADER_SPEC]);
+  assert.equal(h.popover.open, true);
+  assert.equal(headerBtn(h).props.pressed, true);
+  assert.ok(inspect(renderPopoverTree(h)).texts.includes("Kraken"));
+  pressHeader(h);
   assert.equal(h.popover.open, false);
-  assert.equal(inspect(renderOverlay(h)).byKey.get("pm-ring-claude")?.props.fill, undefined);
+  assert.equal(headerBtn(h).props.pressed, false);
+  // "All accounts" closes the popover and opens the Usage panel.
+  pressHeader(h);
+  (inspect(renderPopoverTree(h)).byKey.get("pop-all")?.props.onPress as () => void)();
+  assert.equal(h.popover.open, false);
+  assert.deepEqual(h.layoutCalls[h.layoutCalls.length - 1], ["OpenPanel", "usage"]);
 
-  // The popover fills its frame.
-  const popTree = (contributions.popover![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {});
-  assert.equal(popTree.props.w, "full");
-  assert.ok(inspect(popTree).texts.includes("Kraken"));
-
-  // The floating card: none below the 1340pt default, a content-sized card from there.
-  await probe(h, 1300);
-  assert.equal(findCard(h), undefined);
-  await probe(h, 1440, 900);
-  const card = findCard(h);
-  assert.ok(card);
-  assert.deepEqual(card.props.pin, { top: 48, right: 16 });
-  assert.equal(card.props.w, 268);
-  assert.equal(card.props.h, undefined);
+  // Room (1100pt, no side panel): the quiet card shows on its own, 14pt from the chat edge.
+  await probe(h, 1100, 900);
+  let card = findCard(h);
+  assert.ok(card, "auto-shows at 1100pt with the 1060pt default");
+  assert.deepEqual(card.props.pin, { top: 48, right: 14 });
+  assert.equal(card.props.w, 224);
   assert.equal(card.props.maxH, 796);
-  assert.equal(card.props.shadow, "floating");
-  assert.ok(inspect(card).texts.includes("…/claude-accounts/centeva"));
-  assert.deepEqual(overlayKeys(h), ["pm-rings", "pm-float-card"]);
-
-  // It disappears when a side panel becomes visible, and returns when it is only listed.
-  h.layout.panels = { "opencode:files": "visible" };
-  assert.equal(findCard(h), undefined, "hidden while a side panel is visible");
-  h.layout.panels = { "opencode:files": "listed" };
+  assert.deepEqual(renderOverlay(h)!.children.map((c) => (c as UiNode).props.key), ["pm-float-card"]);
+  assert.equal(headerBtn(h).props.pressed, true, "the header button shows the visible card");
+  // With room, the header button flips the card (and never opens the popover).
+  const popCalls = h.popoverCalls.length;
+  pressHeader(h);
+  assert.equal(findCard(h), undefined);
+  assert.equal(headerBtn(h).props.pressed, false);
+  pressHeader(h);
   assert.ok(findCard(h));
-  // …on a narrow layout.
+  assert.equal(h.popoverCalls.length, popCalls);
+  // The quiet card's ↗ opens the Usage panel.
+  (inspect(findCard(h)).byKey.get("card-expand")?.props.onPress as () => void)();
+  assert.deepEqual(h.layoutCalls[h.layoutCalls.length - 1], ["OpenPanel", "usage"]);
+
+  // A visible 360pt side panel at 1100pt leaves 740pt: hidden, and the header opens the popover.
+  h.layout.panels = { "opencode:files": "visible" };
+  await probe(h, 1100);
+  assert.equal(renderOverlay(h), null);
+  pressHeader(h);
+  assert.deepEqual(h.popoverCalls[h.popoverCalls.length - 1], ["Toggle", HEADER_SPEC]);
+  pressHeader(h);
+  assert.equal(h.popover.open, false);
+  // Ultrawide 1600pt with the 360pt panel leaves 1240pt: floats clear of the panel.
+  await probe(h, 1600);
+  card = findCard(h);
+  assert.ok(card, "ultrawide with a side panel keeps the card");
+  assert.deepEqual(card.props.pin, { top: 48, right: 374 });
+  // 1400pt - 360pt = 1040pt < 1060pt: hidden.
+  await probe(h, 1400);
+  assert.equal(findCard(h), undefined);
+  // A listed (not visible) panel takes no width.
+  h.layout.panels = { "opencode:files": "listed" };
+  card = findCard(h);
+  assert.ok(card);
+  assert.deepEqual(card.props.pin, { top: 48, right: 14 });
+  // A resized side panel moves the card.
+  h.layout.panels = { "opencode:files": "visible" };
+  await probe(h, 1600);
+  h.layout.sideWidth = 420;
+  assert.deepEqual(findCard(h)?.props.pin, { top: 48, right: 434 });
+  h.layout.sideWidth = 360;
+  h.layout.panels = {};
+  // …hidden on a narrow layout, and over Home / Settings.
   h.layout.narrow = true;
-  assert.equal(findCard(h), undefined);
+  assert.equal(renderOverlay(h), null);
   h.layout.narrow = false;
-  // …over Home or Settings (no routed session), even when forced open.
   h.routed.session = null;
-  assert.equal(findCard(h), undefined);
-  assert.deepEqual(ringKeys(h).length, 3, "rings stay on Home");
+  assert.equal(renderOverlay(h), null);
   h.routed.session = { id: "ses_chat" };
   assert.ok(findCard(h));
 
-  // × collapses it even on a wide window; the popover's "Show card" brings it back.
-  (inspect(findCard(h)).byKey.get("card-close")?.props.onPress as () => void)();
-  assert.equal(findCard(h), undefined);
-  pressRing(h, "claude");
-  assert.equal(h.popover.open, true);
-  const pop = inspect((contributions.popover![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {}));
-  assert.equal(pop.byKey.get("pop-card")?.props.text, "Show card");
-  (pop.byKey.get("pop-card")?.props.onPress as () => void)();
-  assert.equal(h.popover.open, false);
-  assert.ok(findCard(h));
+  // The Usage panel shows every account; two columns once wide.
+  const narrowPanel = inspect(renderPanel(h, 320));
+  for (const t of ["Usage", "Centeva", "Kraken", "Rynfar", "Codex", "Gemini", "Claude / GPT", "…/claude-accounts/kraken", "RECENT"]) assert.ok(narrowPanel.texts.includes(t), `panel missing ${t}`);
+  assert.ok(!narrowPanel.byKey.has("pm-usage-columns"));
+  assert.ok(inspect(renderPanel(h, 640)).byKey.has("pm-usage-columns"));
 
-  // /providers toggles the card on a wide window…
-  (contributions.command![0]!.run as () => void)();
+  // /providers toggles the Usage panel.
+  command(h, "toggle-usage")();
+  assert.deepEqual(h.layoutCalls[h.layoutCalls.length - 1], ["TogglePanel", "usage"]);
+
+  // toggle-card flips the card with room…
+  command(h, "toggle-card")();
   assert.equal(findCard(h), undefined);
-  (contributions.command![0]!.run as () => void)();
+  command(h, "toggle-card")();
   assert.ok(findCard(h));
   assert.equal((h.hot.save!() as { floatOverride: unknown }).floatOverride, "open", "the override survives hot reloads");
-  // …and opens the quick popover from the first ring when the chat is too narrow.
-  await probe(h, 1200);
-  assert.equal(findCard(h), undefined, "even a forced-open card yields to a narrow window");
-  const before = h.popoverCalls.length;
-  (contributions.command![0]!.run as () => void)();
+  // …and toggles the popover below the header button without room.
+  await probe(h, 1000);
+  assert.equal(renderOverlay(h), null, "even a forced-open card yields to a narrow chat");
+  command(h, "toggle-card")();
   assert.equal(h.popover.open, true);
-  assert.equal((h.popoverCalls[before]![1] as { anchorKey: string }).anchorKey, "pm-ring-claude");
-  (contributions.command![0]!.run as () => void)();
+  assert.deepEqual(h.popoverCalls[h.popoverCalls.length - 1], ["Toggle", HEADER_SPEC]);
+  command(h, "toggle-card")();
   assert.equal(h.popover.open, false, "the command closes the popover again");
 
   // The auto-hide width is configurable.
   const settingsTree = (contributions.settings![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {});
-  (inspect(settingsTree).buttons.find((b) => b.props.key === "float-min-1180")?.props.onPress as () => void)();
-  assert.ok(findCard(h), "1200pt clears a 1180pt auto-hide width");
-
-  // Settings list the visibility entries.
+  (inspect(settingsTree).buttons.find((b) => b.props.key === "float-min-960")?.props.onPress as () => void)();
+  assert.ok(findCard(h), "1000pt clears a 960pt auto-hide width");
+  (contributions.settings![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {});
   const entries = (contributions.settings![0]!.entries as Array<{ id: string }>).map((e) => e.id);
-  for (const id of ["show-right-rail", "float-min-width", "show-titlebar", "show-config-dir"]) assert.ok(entries.includes(id), `settings entries missing ${id}`);
-  assert.ok(!entries.includes("show-composer-pill"));
+  for (const id of ["show-right-rail", "float-min-width", "show-config-dir"]) assert.ok(entries.includes(id), `settings entries missing ${id}`);
+  assert.ok(!entries.includes("show-titlebar"));
 
-  // A pushed snapshot with a new auto-rotation event raises a toast.
+  // A pushed snapshot with a new auto-rotation event raises a toast and updates the header.
   const pushed = { ...rotatedSnapshot(), recentEvents: [{ id: "new-1", timestamp: iso(0), kind: "auto_rotated", provider: "anthropic", summary: "Rotated to Kraken" }, ...snapshot.recentEvents] };
   for (const l of h.rpcEvents.listeners) l({ type: "rpc.provider-manager.snapshot", data: { data: pushed }, serverId: "local" });
   for (const l of h.rpcEvents.listeners) l({ type: "rpc.other-plugin.snapshot", data: { data: snapshot }, serverId: "local" });
   await h.settle();
   assert.equal(h.toasts.length, 1);
-  assert.equal(inspect(renderOverlay(h)).byKey.get("pm-ring-claude")?.props.help, "Kraken · 5h 3% · 7d 12%");
-  assert.deepEqual(ringKeys(h), ["pm-ring-claude"], "the pushed snapshot has no OpenAI or Antigravity accounts");
+  assert.equal(headerBtn(h).props.help, "Subscriptions · Kraken 3% / 12%");
 });
 
-test("init.js keeps the card closed and rings hidden when disabled, unless explicitly opened", async () => {
-  const h = setupInit(async () => ({ ok: true, status: 200, json: populatedSnapshot(), text: "" }), { "show-right-rail": false, "show-titlebar": false });
+test("init.js keeps the card closed when disabled, unless explicitly opened", async () => {
+  const h = setupInit(async () => ({ ok: true, status: 200, json: populatedSnapshot(), text: "" }), { "show-right-rail": false });
   await h.settle();
   await probe(h, 1600);
-  assert.equal(renderOverlay(h), null, "nothing drawn: no rings, no card");
-  (h.contributions.command![0]!.run as () => void)();
-  assert.deepEqual(overlayKeys(h), ["pm-float-card"]);
-  // Without room and without rings to anchor to, the command still flips the preference.
+  assert.equal(renderOverlay(h), null, "nothing drawn");
+  assert.equal(headerBtn(h).props.pressed, false);
+  pressHeader(h);
+  assert.ok(findCard(h), "the header button opens it explicitly");
+  // Off a session there is no header button to anchor to, so the command flips the preference.
   await probe(h, 1000);
-  assert.equal(renderOverlay(h), null);
-  (h.contributions.command![0]!.run as () => void)();
+  h.routed.session = null;
+  command(h, "toggle-card")();
+  assert.equal(h.popover.open, false);
+  h.routed.session = { id: "ses_chat" };
   await probe(h, 1600);
   assert.equal(renderOverlay(h), null, "the toggle closed the card while it was hidden");
+});
+
+test("init.js treats an old saved 1340pt auto-hide width as the 1060pt default", async () => {
+  const h = setupInit(async () => ({ ok: true, status: 200, json: populatedSnapshot(), text: "" }), { "float-min-width": 1340 });
+  await h.settle();
+  await probe(h, 1100);
+  assert.ok(findCard(h));
 });
 
 test("init.js legacy railOverride hot state still restores the card override", async () => {

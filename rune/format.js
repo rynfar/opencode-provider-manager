@@ -690,95 +690,91 @@ format.pickPeakWindow = function (account) {
     return best;
 };
 
-function pctText(win) {
-    return win ? format.formatPercent(format.windowPercent(win), false) : "—";
-}
-
-// One provider's bottom-left ring: `{ id, provider, icon, tooltip, percent, window }`, or null
-// when it has no accounts. The ring fills to the provider's highest-pressure window: Claude's
-// active account, OpenAI's first account, Antigravity's peak window across every group.
-format.summarizeProviderRing = function (snapshot, provider) {
-    if (!isObject(snapshot)) {
-        return null;
-    }
-    let account = null;
-    let id = "";
-    let name = "";
-    let detail = "";
-    let peak = null;
-    if (provider === "anthropic") {
-        account = format.activeClaudeAccount(snapshot);
-        id = "claude";
-    } else if (provider === "openai") {
-        account = format.accountsFor(snapshot, "openai")[0] || null;
-        id = "openai";
-    } else if (provider === "antigravity") {
-        const accounts = format.accountsFor(snapshot, "antigravity");
-        if (accounts.length === 0) {
-            return null;
-        }
-        let all = [];
-        for (const a of accounts) {
-            all = all.concat(windowsOf(a));
-        }
-        peak = format.pickPeakWindow({ windows: all });
-        name = "Antigravity";
-        detail = peak
-            ? (typeof peak.group === "string" && peak.group.length > 0 ? format.groupDisplayName(peak.group) + " " : "") +
-              format.compactWindowName(peak) +
-              " " +
-              pctText(peak)
-            : "no quota data";
-        id = "antigravity";
-    } else {
-        return null;
-    }
-    if (id !== "antigravity") {
-        if (account == null) {
-            return null;
-        }
-        name = format.displayName(account);
-        detail = format.windowSummary(account) || (account.error ? "unavailable" : "");
-        peak = format.pickPeakWindow(account);
-    }
-    return {
-        id,
-        provider,
-        icon: format.providerIcon(provider),
-        tooltip: name + (detail ? " · " + detail : ""),
-        percent: peak ? Math.round(format.windowPercent(peak)) : 0,
-        window: peak,
-    };
-};
-
 // The floating card's height cap for a window height: content-sized up to this, then it scrolls.
 format.cardMaxHeight = function (windowHeight) {
     const h = num(windowHeight, 0);
     return h > 0 ? Math.max(220, Math.round(h - 104)) : 560;
 };
 
-format.DEFAULT_FLOAT_MIN_WIDTH = 1340;
-format.FLOAT_MIN_WIDTHS = Object.freeze([1180, 1340, 1500]);
+format.DEFAULT_FLOAT_MIN_WIDTH = 1060;
+format.FLOAT_MIN_WIDTHS = Object.freeze([960, 1060, 1200, 1360]);
+// The quiet card's gap from the chat's right edge (or the open side panel's left edge).
+format.CARD_RIGHT_GAP = 14;
 
-// A stored auto-hide width, else the default.
+// A stored auto-hide width when it is one of the offered choices, else the default (older
+// saved values such as 1340 or 1500 fall back to 1060).
 format.floatMinWidth = function (v) {
-    const n = num(v, format.DEFAULT_FLOAT_MIN_WIDTH);
-    return n >= 600 && n <= 4000 ? n : format.DEFAULT_FLOAT_MIN_WIDTH;
+    return typeof v === "number" && format.FLOAT_MIN_WIDTHS.indexOf(v) >= 0 ? v : format.DEFAULT_FLOAT_MIN_WIDTH;
 };
 
-// Whether the chat has room for the floating card: an open session, a wide layout, no visible
-// side panel on the right, and a window at least `minWidth` wide.
+// The width left for the chat once a visible side panel takes its share.
+format.effectiveChatWidth = function (width, sideWidth) {
+    return Math.max(0, num(width, 0) - Math.max(0, num(sideWidth, 0)));
+};
+
+// Whether the chat has room for the quiet card: an open session, a wide layout, and a chat
+// (window minus any visible side panel) at least `minWidth` wide.
 format.hasChatRoomForFloat = function (opts) {
     const o = isObject(opts) ? opts : {};
     if (typeof o.sessionId !== "string" || o.sessionId.length === 0) {
         return false;
     }
-    if (o.narrow === true || o.sidePanel === true) {
+    if (o.narrow === true) {
         return false;
     }
-    return num(o.width, 0) >= format.floatMinWidth(o.minWidth);
+    return format.effectiveChatWidth(o.width, o.sideWidth) >= format.floatMinWidth(o.minWidth);
 };
 
+// Where the quiet card pins: just inside the chat's right edge, clear of any side panel.
+format.cardPin = function (sideWidth) {
+    return { top: 48, right: Math.max(0, num(sideWidth, 0)) + format.CARD_RIGHT_GAP };
+};
+
+// Primary windows only (session, weekly, monthly — never model-scoped ones like Fable), in
+// 5h, 7d, monthly order.
+format.primaryWindows = function (account) {
+    const indexed = windowsOf(account)
+        .filter(isPrimaryWindow)
+        .map((w, i) => ({ w, i }));
+    indexed.sort((a, b) => windowRank(a.w) - windowRank(b.w) || a.i - b.i);
+    return indexed.map((x) => x.w);
+};
+
+// A quiet group's bars: its used primary windows, else just the weekly one (or the first).
+format.quietWindows = function (windows) {
+    const primary = format.primaryWindows({ windows: Array.isArray(windows) ? windows : [] });
+    const used = primary.filter((w) => format.windowPercent(w) > 0 || w.exhausted === true);
+    if (used.length > 0) {
+        return used;
+    }
+    const weekly = primary.find((w) => format.shortWindowLabel(w) === "7d");
+    return weekly ? [weekly] : primary.slice(0, 1);
+};
+
+// The account the header button speaks for: the active Claude account, else the first other one.
+format.headlineAccount = function (snapshot) {
+    const active = format.activeClaudeAccount(snapshot);
+    if (active) {
+        return active;
+    }
+    return format.accountsFor(snapshot, "openai").concat(format.accountsFor(snapshot, "antigravity"))[0] || null;
+};
+
+// The header button's icon: the headline account's provider logo, else the status icon.
+format.headerIcon = function (snapshot) {
+    const a = format.headlineAccount(snapshot);
+    return a ? format.providerIcon(a.provider) : "status";
+};
+
+// The header button's tooltip, e.g. `"Subscriptions · Centeva 4% / 70%"`.
+format.headerHelp = function (snapshot) {
+    const a = format.headlineAccount(snapshot);
+    if (!a) {
+        return "Subscriptions";
+    }
+    const pcts = format.primaryWindows(a).map((w) => format.formatPercent(format.windowPercent(w), false));
+    return "Subscriptions · " + format.displayName(a) + (pcts.length > 0 ? " " + pcts.join(" / ") : "");
+};
 // A terse age for the rail header: `"now"`, `"2m"`, `"3h"`, `"1d"`, `""` when unknown.
 format.formatShortAge = function (iso, nowMs) {
     const t = parseTime(iso);

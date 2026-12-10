@@ -10,9 +10,9 @@ function getView() {
 
 const RPC_ID = "provider-manager";
 const TICK_SECONDS = 30;
-const RING_IDS = Object.freeze(["claude", "openai", "antigravity"]);
 const POPOVER_ID = "quick";
-const ANCHOR_PREFIX = "pm-ring-";
+const PANEL_ID = "usage";
+const HEADER_ANCHOR = "pm-header-btn";
 
 module.exports = plugin.defineWindow((ctx) => {
     const Server = ctx.GetService("Server");
@@ -24,7 +24,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const System = ctx.GetService("System");
     const Sessions = ctx.GetService("Sessions");
 
-    const showTitlebar = Store.Value("show-titlebar", true);
     const showRightRail = Store.Value("show-right-rail", true);
     const showConfigDir = Store.Value("show-config-dir", true);
     const floatMinWidthStore = Store.Value("float-min-width", format.DEFAULT_FLOAT_MIN_WIDTH);
@@ -50,7 +49,8 @@ module.exports = plugin.defineWindow((ctx) => {
     let lastWindowWidth = 0;
     let lastWindowHeight = 0;
     let lastProbeKey = "";
-    let activePopoverProvider = null;
+    // Whether the session-header button opened the quick popover.
+    let popoverFromHeader = false;
 
     function now() {
         if (System && typeof System.Now === "function") {
@@ -305,8 +305,27 @@ module.exports = plugin.defineWindow((ctx) => {
         return format.floatMinWidth(floatMinWidthStore.Get());
     }
 
-    // Never over Home or Settings, a narrow layout, a visible side panel, or a window too narrow
-    // to leave the card its own margin beside the centered chat.
+    // Rune's side panel width. Reading it inside a render subscribes that render to its changes.
+    function readSideWidth() {
+        if (!Layout || typeof Layout.SideWidth !== "function") {
+            return 0;
+        }
+        const w = Layout.SideWidth();
+        return typeof w === "number" && isFinite(w) ? Math.max(0, Math.round(w)) : 0;
+    }
+
+    // The width a visible side panel takes from the chat, else 0. The side width is always read
+    // first so the calling render stays subscribed to it even while no panel is showing.
+    function sideWidthFor(sessionId) {
+        const w = readSideWidth();
+        if (typeof sessionId !== "string" || sessionId.length === 0) {
+            return 0;
+        }
+        return hasVisibleSidePanel(sessionId) ? w : 0;
+    }
+
+    // Never over Home or Settings, a narrow layout, or a chat (window minus any visible side
+    // panel) too narrow to leave the card its own margin beside the centered conversation.
     function hasChatRoomForFloat(winWidth, sessionId) {
         if (typeof sessionId !== "string" || sessionId.length === 0) {
             return false;
@@ -315,7 +334,7 @@ module.exports = plugin.defineWindow((ctx) => {
             width: winWidth,
             sessionId,
             narrow: isNarrow(),
-            sidePanel: hasVisibleSidePanel(sessionId),
+            sideWidth: sideWidthFor(sessionId),
             minWidth: floatMinWidth(),
         });
     }
@@ -345,54 +364,61 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function visibleRingIds() {
-        if (!showTitlebar.Get()) {
-            return [];
-        }
-        return getView().ringItems(state).map((item) => item.id);
+    // Toggles the quick popover right below the session-header button.
+    function toggleHeaderPopover() {
+        popoverFromHeader = true;
+        Popover.Toggle({ id: POPOVER_ID, anchorKey: HEADER_ANCHOR, triggerKey: HEADER_ANCHOR, side: "bottom", align: "end", gap: 6 });
+        redraw();
     }
 
-    function openQuick(id) {
-        const switching = popoverOpen() && activePopoverProvider !== id;
-        activePopoverProvider = id;
-        const spec = {
-            id: POPOVER_ID,
-            anchorKey: ANCHOR_PREFIX + id,
-            triggerKey: ANCHOR_PREFIX + id,
-            side: "top",
-            align: "start",
-            gap: 8,
-        };
-        if (switching) {
-            Popover.Open(spec);
-        } else {
-            Popover.Toggle(spec);
+    function flipCard() {
+        floatOverride = isCardVisible() ? "closed" : "open";
+        redraw();
+    }
+
+    // The session-header button: flips the quiet card when the chat has room for it, else the
+    // quick popover right below the button.
+    function pressHeaderButton() {
+        if (cardRoom()) {
+            closePopover();
+            flipCard();
+            return;
+        }
+        toggleHeaderPopover();
+    }
+
+    // Flips the quiet card. Without room for it, the command toggles the quick popover below the
+    // header button; off a session (no header button) it flips the preference instead.
+    function toggleCard(fromCommand) {
+        if (cardRoom()) {
+            if (fromCommand === true) {
+                closePopover();
+            }
+            flipCard();
+            return;
+        }
+        if (fromCommand === true && routedSessionId() != null) {
+            toggleHeaderPopover();
+            return;
+        }
+        floatOverride = wantsCard() ? "closed" : "open";
+        redraw();
+    }
+    function openUsagePanel() {
+        closePopover();
+        if (Layout && typeof Layout.OpenPanel === "function") {
+            Layout.OpenPanel(PANEL_ID);
         }
         redraw();
     }
 
-    // Flips the floating card. Without room for it, the command opens the quick popover from the
-    // first ring instead (or flips the preference when the rings are hidden too).
-    function toggleCard(fromCommand) {
-        if (fromCommand === true && cardRoom()) {
-            closePopover();
+    function toggleUsagePanel() {
+        closePopover();
+        if (Layout && typeof Layout.TogglePanel === "function") {
+            Layout.TogglePanel(PANEL_ID);
+        } else if (Layout && typeof Layout.OpenPanel === "function") {
+            Layout.OpenPanel(PANEL_ID);
         }
-        if (!cardRoom()) {
-            const rings = visibleRingIds();
-            if (fromCommand === true && rings.length > 0) {
-                if (popoverOpen()) {
-                    closePopover();
-                    redraw();
-                } else {
-                    openQuick(rings[0]);
-                }
-                return;
-            }
-            floatOverride = wantsCard() ? "closed" : "open";
-            redraw();
-            return;
-        }
-        floatOverride = isCardVisible() ? "closed" : "open";
         redraw();
     }
 
@@ -418,21 +444,14 @@ module.exports = plugin.defineWindow((ctx) => {
             closePopover();
             Layout.OpenSettings("settings");
         },
-        openQuick: (id) => {
-            if (typeof id === "string" && RING_IDS.indexOf(id) >= 0) {
-                openQuick(id);
-            }
-        },
         toggleCard: () => {
             closePopover();
             toggleCard(false);
         },
+        pressHeaderButton: () => pressHeaderButton(),
+        openUsagePanel: () => openUsagePanel(),
         closeCard: () => {
             floatOverride = "closed";
-            redraw();
-        },
-        setShowTitlebar: (v) => {
-            showTitlebar.Set(v === true);
             redraw();
         },
         setShowRightRail: (v) => {
@@ -454,10 +473,15 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     };
 
-    function viewState() {
+    function headerPressed() {
+        return isCardVisible() || (popoverOpen() && popoverFromHeader);
+    }
+
+    // `width` is the panel's width when rendering the Usage panel, else the window's.
+    function viewState(width) {
         const room = cardRoom();
         return {
-            width: lastWindowWidth,
+            width: typeof width === "number" ? width : lastWindowWidth,
             snapshot: state.snapshot,
             loading: state.loading,
             busy: state.busy,
@@ -465,14 +489,13 @@ module.exports = plugin.defineWindow((ctx) => {
             nowMs: state.nowMs,
             lastCheckedAt: state.lastCheckedAt,
             connected: state.connected,
-            showTitlebar: showTitlebar.Get(),
             showRightRail: showRightRail.Get() !== false,
-            showRings: showTitlebar.Get() !== false,
             cardRoom: room,
             cardVisible: room && wantsCard(),
             maxCardH: format.cardMaxHeight(lastWindowHeight),
             floatMinWidth: floatMinWidth(),
-            pressedRing: popoverOpen() ? activePopoverProvider : null,
+            cardRight: format.cardPin(sideWidthFor(routedSessionId())).right,
+            headerPressed: headerPressed(),
             showConfigDir: showConfigDir.Get() !== false,
         };
     }
@@ -523,7 +546,8 @@ module.exports = plugin.defineWindow((ctx) => {
         if (state.connected && !state.loading && Server.IsLive() && t - lastFetchMs > pollFallbackSeconds() * 1000) {
             task.spawn(() => fetchSnapshot(false));
         } else if (format.hasCountdowns(state.snapshot)) {
-            if (showTitlebar.Get() || popoverOpen() || isCardVisible()) {
+            const panelOpen = Layout && typeof Layout.PanelState === "function" && Layout.PanelState(PANEL_ID) === "visible";
+            if (popoverOpen() || isCardVisible() || panelOpen) {
                 redraw();
             }
         }
@@ -543,8 +567,6 @@ module.exports = plugin.defineWindow((ctx) => {
         return (
             changed.Version() +
             ":" +
-            showTitlebar.Version() +
-            ":" +
             showRightRail.Version() +
             ":" +
             showConfigDir.Version() +
@@ -558,12 +580,38 @@ module.exports = plugin.defineWindow((ctx) => {
         title: "Subscriptions",
         width: 288,
         render: (view) =>
-            view.Memo("quick", uiVersion() + ":" + isCardVisible() + ":" + cardRoom(), () => getView().renderPopover(view, viewState(), actions)),
+            view.Memo("quick", uiVersion() + ":" + isCardVisible() + ":" + cardRoom() + ":" + popoverFromHeader, () => getView().renderPopover(view, viewState(), actions)),
+    });
+
+    // The full Usage panel: every account, rotation controls, config paths and recent events.
+    ctx.AddPanel({
+        id: PANEL_ID,
+        title: "Usage",
+        description: "All subscription accounts, quotas & rotation",
+        icon: "claude",
+        width: 320,
+        render: (view, props) => {
+            const width = props && typeof props.width === "number" ? Math.round(props.width) : 0;
+            return view.Memo("usage", uiVersion() + ":" + width, () => getView().renderUsagePanel(view, viewState(width), actions));
+        },
+    });
+
+    // Its own session-header button beside Rune's Context & Details buttons.
+    ctx.AddSlot({
+        id: "header-button",
+        at: "session.header",
+        order: 30,
+        render: (view) => {
+            const pressed = headerPressed();
+            return view.Memo("header-btn", uiVersion() + ":" + pressed, () =>
+                getView().renderHeaderButton(view, { snapshot: state.snapshot, headerPressed: pressed }, actions)
+            );
+        },
     });
 
     // A silent size probe: `window.right` is the only slot told the window's size, so it records
     // it and always returns null, leaving Rune to allocate no sidebar at all. It redraws only when
-    // the change moves the card's visibility or height cap.
+    // the change moves the card's room, right inset or height cap.
     ctx.AddSlot({
         id: "size-probe",
         at: "window.right",
@@ -573,7 +621,8 @@ module.exports = plugin.defineWindow((ctx) => {
             const height = props && typeof props.height === "number" ? Math.round(props.height) : 0;
             lastWindowWidth = width;
             lastWindowHeight = height;
-            const key = (width >= floatMinWidth() ? "wide" : "tight") + ":" + format.cardMaxHeight(height);
+            const sid = routedSessionId();
+            const key = [cardRoom() ? "room" : "tight", sideWidthFor(sid), format.cardMaxHeight(height)].join(":");
             if (key !== lastProbeKey) {
                 lastProbeKey = key;
                 task.spawn(redraw);
@@ -582,19 +631,20 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     });
 
-    // The overlay: the bottom-left rings and, when the chat has room, the floating card. Its root
-    // has no fill or press handler, so the chat underneath keeps every click outside them.
+    // The overlay: only the quiet card, when the chat has room for it (null otherwise). Its root
+    // has no fill or press handler, so the chat underneath keeps every click outside the card.
+    // Reading the side width here (via viewState) re-renders it whenever the side panel resizes.
     ctx.AddSlot({
         id: "overlay",
         at: "window.overlay",
         order: 20,
         render: (view) => {
             const vs = viewState();
-            if (!vs.showRings && !vs.cardVisible) {
+            if (!vs.cardVisible) {
                 return null;
             }
             const dir = I18n.Direction();
-            const key = [uiVersion(), dir, vs.showRings, vs.cardVisible, vs.maxCardH, vs.pressedRing || ""].join(":");
+            const key = [uiVersion(), dir, vs.maxCardH, vs.cardRight].join(":");
             return view.Memo("overlay", key, () => getView().renderOverlay(view, vs, actions));
         },
     });
@@ -609,9 +659,8 @@ module.exports = plugin.defineWindow((ctx) => {
             { id: "auto-return", title: "Auto-return on reset" },
             { id: "exhaust-threshold", title: "Exhaustion threshold" },
             { id: "poll-interval", title: "Poll interval" },
-            { id: "show-right-rail", title: "Floating chat card (auto on wide)" },
+            { id: "show-right-rail", title: "Quiet floating card (auto on wide)" },
             { id: "float-min-width", title: "Auto-hide width" },
-            { id: "show-titlebar", title: "Bottom-left provider rings" },
             { id: "show-config-dir", title: "Show config paths" },
         ],
         render: (view) =>
@@ -623,13 +672,22 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     ctx.AddCommand({
-        id: "toggle-card",
-        title: "Toggle Subscriptions card",
-        description: "Live quotas, reset timers & Claude account rotation",
-        keywords: "providers usage limits quota subscription claude codex antigravity rotate",
+        id: "toggle-usage",
+        title: "Toggle Usage panel",
+        description: "All subscription accounts, quotas, reset timers & Claude account rotation",
+        keywords: "providers usage limits quota subscription claude codex antigravity rotate accounts",
         group: "Provider Manager",
         bind: "mod+shift+u",
         slash: { name: "providers" },
+        run: () => toggleUsagePanel(),
+    });
+
+    ctx.AddCommand({
+        id: "toggle-card",
+        title: "Toggle quiet limits card",
+        description: "Float the quiet limits card in the chat, or the quick popover when there is no room",
+        keywords: "providers usage limits card floating quiet",
+        group: "Provider Manager",
         run: () => toggleCard(true),
     });
 

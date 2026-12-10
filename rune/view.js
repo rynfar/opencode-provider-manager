@@ -1,5 +1,5 @@
-// Declarative UI builders for the Provider Manager overlay (bottom-left rings and the floating
-// chat card), quick popover and settings page.
+// Declarative UI builders for the Provider Manager: the session-header button, the overlay
+// (the quiet floating chat card), the full Usage panel, the quick popover and the settings page.
 // Every function is synchronous and pure over (state, actions) so renders stay cheap.
 const ui = require("@opencode/ui");
 const format = require("./format.js");
@@ -29,14 +29,17 @@ const INDENT = 17;
 const CONFIG_DIR = Object.freeze({ size: 10, lineHeight: 13, color: "text-faint", mono: true, truncate: true, selectable: true, shrink: true, minW: 0 });
 const SECTION_ICON = Object.freeze({ size: 11, color: "icon-weak" });
 const ROW_ICON = Object.freeze({ size: 12, color: "icon-weak" });
-const CARD_W = 268;
-const CARD_PIN = Object.freeze({ top: 48, right: 16 });
-const RINGS_PIN = Object.freeze({ left: 12, bottom: 10 });
-const RING_BUTTON = 24;
-const RING_SIZE = 22;
-const RING_ICON = 10;
-const RING_PROVIDERS = Object.freeze(["anthropic", "openai", "antigravity"]);
-const RECENT_MAX = 3;
+const CARD_W = 224;
+const QUIET_TITLE = Object.freeze({ size: 11, weight: "medium", lineHeight: 14, color: "text-weak" });
+const QUIET_STAMP = Object.freeze({ size: 10, weight: "regular", lineHeight: 13, color: "text-faint", tabular: true });
+const QUIET_NAME = Object.freeze({ size: 11, weight: "medium", lineHeight: 14, color: "text-base", truncate: true, shrink: true, minW: 0 });
+const QUIET_LABEL = Object.freeze({ size: 10, weight: "regular", lineHeight: 13, color: "text-faint" });
+const QUIET_PCT = Object.freeze({ size: 10.5, weight: "medium", lineHeight: 13, tabular: true });
+const QUIET_TIME = Object.freeze({ size: 10, weight: "regular", lineHeight: 13, color: "text-faint", tabular: true });
+const QUIET_ICON = Object.freeze({ size: 11, color: "icon-weak" });
+const PANEL_NARROW_MAX_W = 340;
+const PANEL_WIDE_MIN = 580;
+const RECENT_MAX = 6;
 
 function isObject(v) {
     return v !== null && typeof v === "object";
@@ -90,7 +93,7 @@ function ring(win, policy, style) {
 }
 
 // A compact pressable text control in Rune's mode-button style.
-function micro(v, key, text, color, onPress, disabled, square) {
+function micro(v, key, text, color, onPress, disabled, square, help) {
     const props = { key, role: "button", h: 17, radius: 4, align: "center", hover: "surface-hover", hoverTransition: 0.15 };
     if (square) {
         props.w = 16;
@@ -102,6 +105,9 @@ function micro(v, key, text, color, onPress, disabled, square) {
         props.opacity = 0.25;
     } else {
         props.onPress = handler(v, onPress);
+    }
+    if (help) {
+        props.help = help;
     }
     return ui.row(props, [ui.text(text, { ...MICRO, color })]);
 }
@@ -153,7 +159,7 @@ function errorLine(account) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Floating chat card.
+// Shared meters, and the full Usage panel's sections.
 
 // The 3pt T3-style bar, with a thin tick at the even-use pace when the window has one.
 function paceBar(win, policy, nowMs) {
@@ -373,22 +379,151 @@ function placeholder(v, s, actions) {
     return unreachableNotice(v, s, actions);
 }
 
-function railHeader(v, state, actions) {
+function stampOf(state) {
     const snapshot = state.snapshot;
-    const stamp = isObject(snapshot) ? format.formatShortAge(state.lastCheckedAt || snapshot.updatedAt, nowOf(state)) : "";
-    return ui.row({ key: "card-header", w: "full", h: 28, px: 10, gap: 5, align: "center" }, [
-        ui.text("Subscriptions", RAIL_TITLE),
+    return isObject(snapshot) ? format.formatShortAge(state.lastCheckedAt || snapshot.updatedAt, nowOf(state)) : "";
+}
+
+function refreshButton(v, state, actions) {
+    return ui.iconButton({
+        key: "refresh",
+        icon: "outline-rotate-clockwise",
+        label: "Refresh limits",
+        variant: "ghost",
+        size: "small",
+        disabled: state.loading === true,
+        onPress: handler(v, call(actions, "refresh")),
+    });
+}
+
+function staleLine(state) {
+    return state.error
+        ? ui.row({ key: "stale", w: "full", h: 15, gap: 4, align: "center" }, [dot("status-warning", 5), ui.text("Last snapshot — " + state.error, SMALL)])
+        : null;
+}
+
+view.CARD_W = CARD_W;
+
+// ---------------------------------------------------------------------------------------------
+// Quiet floating chat card: the active Claude account, OpenAI and Antigravity primary windows,
+// nothing else.
+
+function quietMeter(win, policy, nowMs) {
+    const cd = countdownText(win, nowMs);
+    return ui.row({ key: "q-win-" + win.id, w: "full", h: 13, gap: 5, align: "center", pl: 0 }, [
+        ui.row({ w: 22, align: "center" }, [ui.text(format.compactWindowName(win), QUIET_LABEL)]),
+        paceBar(win, policy, nowMs),
+        ui.row({ w: 26, justify: "end", align: "center" }, [
+            ui.text(format.formatPercent(format.windowPercent(win), false), { ...QUIET_PCT, color: format.percentColor(win, policy) }),
+        ]),
+        ui.row({ w: 36, justify: "end", align: "center" }, [cd ? ui.text(cd, QUIET_TIME) : null]),
+    ]);
+}
+
+function quietBlock(key, provider, name, windows, policy, nowMs) {
+    const rows = windows.length > 0
+        ? windows.map((w) => quietMeter(w, policy, nowMs))
+        : [ui.row({ w: "full", h: 13, align: "center" }, [ui.text("No usage reported yet", { ...QUIET_LABEL })])];
+    return ui.col({ key, w: "full", gap: 3 }, [
+        ui.row({ w: "full", h: 14, gap: 5, align: "center" }, [providerLogo(provider, QUIET_ICON), ui.text(name, QUIET_NAME)]),
+        ...rows,
+    ]);
+}
+
+function quietSections(state) {
+    const snapshot = state.snapshot;
+    const policy = format.policyOf(snapshot);
+    const nowMs = nowOf(state);
+    const sections = [];
+    const active = format.activeClaudeAccount(snapshot);
+    if (active) {
+        sections.push(quietBlock("q-claude", "anthropic", format.displayName(active), format.primaryWindows(active), policy, nowMs));
+    }
+    const openai = format.accountsFor(snapshot, "openai")[0];
+    if (openai) {
+        sections.push(quietBlock("q-openai", "openai", format.displayName(openai), format.primaryWindows(openai), policy, nowMs));
+    }
+    const agy = [];
+    for (const a of format.accountsFor(snapshot, "antigravity")) {
+        const groups = format.groupWindows(a);
+        if (groups.length === 0) {
+            agy.push(quietBlock("q-agy-" + a.id, "antigravity", format.displayName(a), [], policy, nowMs));
+            continue;
+        }
+        for (const g of groups) {
+            agy.push(quietBlock("q-agy-" + a.id + "-" + g.name, "antigravity", format.groupDisplayName(g.name), format.quietWindows(g.windows), policy, nowMs));
+        }
+    }
+    if (agy.length > 0) {
+        sections.push(ui.col({ key: "q-antigravity", w: "full", gap: 6 }, agy));
+    }
+    return sections;
+}
+
+function quietHeader(v, state, actions) {
+    const stamp = stampOf(state);
+    return ui.row({ key: "card-header", w: "full", h: 24, px: 8, gap: 4, align: "center" }, [
+        ui.text("Limits", QUIET_TITLE),
+        stamp ? ui.text(stamp, QUIET_STAMP) : null,
+        ui.spacer({ grow: 1 }),
+        micro(v, "card-expand", "↗", "text-weak", call(actions, "openUsagePanel"), false, true, "Open full Usage panel"),
+        refreshButton(v, state, actions),
+        micro(v, "card-close", "×", "text-weak", call(actions, "closeCard"), false, true, "Hide card"),
+    ]);
+}
+
+function quietBody(v, s, actions) {
+    if (!isObject(s.snapshot)) {
+        return [placeholder(v, s, actions)];
+    }
+    const body = [staleLine(s)];
+    const sections = quietSections(s);
+    if (sections.length === 0) {
+        body.push(ui.text("No subscription accounts detected yet.", { ...SMALL_WRAP, key: "empty" }));
+    } else {
+        body.push(...hairlined(sections));
+    }
+    return body;
+}
+
+// The quiet card floating in the chat's right margin: as tall as its content up to `maxCardH`,
+// then its body scrolls. `cardRight` keeps it clear of an open side panel.
+view.renderQuietCard = function (v, state, actions) {
+    const s = isObject(state) ? state : {};
+    const maxH = typeof s.maxCardH === "number" && s.maxCardH > 0 ? s.maxCardH : format.cardMaxHeight(0);
+    const rightInset = typeof s.cardRight === "number" && s.cardRight >= 0 ? s.cardRight : format.CARD_RIGHT_GAP;
+    return ui.frame(
+        {
+            key: "pm-float-card",
+            pin: { top: 48, right: rightInset },
+            w: CARD_W,
+            maxH,
+            radius: 10,
+            fill: "bg-base",
+            border: "border-weak",
+            borderWidth: 0.5,
+            shadow: "raised",
+            opacity: 0.94,
+            clip: true,
+        },
+        [
+            quietHeader(v, s, actions),
+            hairline(),
+            ui.col({ key: "pm-card-body", scrollY: true, w: "full", shrink: true, minH: 0, px: 8, py: 6, gap: 6 }, quietBody(v, s, actions)),
+        ]
+    );
+};
+
+// ---------------------------------------------------------------------------------------------
+// Full Usage panel: every account, rotation controls, config paths and recent events.
+
+function usageHeader(v, state, actions) {
+    const stamp = stampOf(state);
+    return ui.row({ key: "usage-header", w: "full", h: 32, px: 12, gap: 5, align: "center" }, [
+        ui.text("Usage", RAIL_TITLE),
         stamp ? ui.text(stamp, RAIL_STAMP) : null,
         ui.spacer({ grow: 1 }),
-        ui.iconButton({
-            key: "refresh",
-            icon: "outline-rotate-clockwise",
-            label: "Refresh limits",
-            variant: "ghost",
-            size: "small",
-            disabled: state.loading === true,
-            onPress: handler(v, call(actions, "refresh")),
-        }),
+        refreshButton(v, state, actions),
         ui.iconButton({
             key: "open-settings",
             icon: "outline-sliders",
@@ -397,124 +532,74 @@ function railHeader(v, state, actions) {
             size: "small",
             onPress: handler(v, call(actions, "openSettings")),
         }),
-        micro(v, "card-close", "×", "text-weak", call(actions, "closeCard"), false, true),
     ]);
 }
 
-view.CARD_W = CARD_W;
+view.PANEL_WIDE_MIN = PANEL_WIDE_MIN;
 
-function cardBody(v, s, actions) {
-    const body = [];
-    if (!isObject(s.snapshot)) {
-        body.push(placeholder(v, s, actions));
-        return body;
-    }
-    if (s.error) {
-        body.push(ui.row({ key: "stale", w: "full", h: 15, gap: 4, align: "center" }, [dot("status-warning", 5), ui.text("Last snapshot — " + s.error, SMALL)]));
-    }
-    const sections = [railClaude(v, s, actions), railOpenai(s), railAntigravity(s), railRecent(s)].filter(Boolean);
-    if (sections.length === 0) {
-        body.push(ui.text("No subscription accounts detected yet.", { ...BODY_WRAP, key: "empty" }));
-    } else {
-        body.push(...hairlined(sections));
-    }
-    return body;
-}
-
-// The Subscriptions card floating in the chat's empty right margin: as tall as its content up to
-// `maxCardH`, then its body scrolls.
-view.renderFloatingCard = function (v, state, actions) {
+view.renderUsagePanel = function (v, state, actions) {
     const s = isObject(state) ? state : {};
-    const maxH = typeof s.maxCardH === "number" && s.maxCardH > 0 ? s.maxCardH : format.cardMaxHeight(0);
-    return ui.frame(
-        { key: "pm-float-card", pin: CARD_PIN, w: CARD_W, maxH, radius: 10, fill: "bg-weak", border: "border-base", borderWidth: 0.5, shadow: "floating", clip: true },
-        [
-            railHeader(v, s, actions),
-            hairline(),
-            ui.col({ key: "pm-card-body", scrollY: true, w: "full", shrink: true, minH: 0, px: 10, py: 8, gap: 10 }, cardBody(v, s, actions)),
-        ]
-    );
+    const width = typeof s.width === "number" ? s.width : 0;
+    let content;
+    if (!isObject(s.snapshot)) {
+        content = ui.col({ key: "pm-usage-content", w: "full", maxW: PANEL_NARROW_MAX_W, gap: 12 }, [placeholder(v, s, actions)]);
+    } else {
+        const claude = railClaude(v, s, actions);
+        const rest = [railOpenai(s), railAntigravity(s), railRecent(s)].filter(Boolean);
+        if (claude == null && rest.length === 0) {
+            content = ui.col({ key: "pm-usage-content", w: "full", maxW: PANEL_NARROW_MAX_W, gap: 12 }, [
+                staleLine(s),
+                ui.text("No subscription accounts detected yet.", { ...BODY_WRAP, key: "empty" }),
+            ]);
+        } else if (width >= PANEL_WIDE_MIN && claude != null && rest.length > 0) {
+            content = ui.col({ key: "pm-usage-content", w: "full", gap: 12 }, [
+                staleLine(s),
+                ui.row({ key: "pm-usage-columns", w: "full", gap: 20 }, [
+                    ui.col({ key: "pm-usage-left", grow: 1, minW: 0, gap: 12 }, [claude]),
+                    ui.col({ key: "pm-usage-right", grow: 1, minW: 0, gap: 12 }, hairlined(rest)),
+                ]),
+            ]);
+        } else {
+            content = ui.col({ key: "pm-usage-content", w: "full", maxW: PANEL_NARROW_MAX_W, gap: 12 }, [
+                staleLine(s),
+                ...hairlined([claude].concat(rest).filter(Boolean)),
+            ]);
+        }
+    }
+    return ui.col({ key: "pm-usage", w: "full", h: "full", gap: 0 }, [
+        usageHeader(v, s, actions),
+        hairline(),
+        ui.col({ key: "pm-usage-body", scrollY: true, w: "full", grow: 1, minH: 0, px: 12, py: 10, gap: 12 }, [content]),
+    ]);
 };
 
 // ---------------------------------------------------------------------------------------------
-// Bottom-left provider rings.
+// Session-header button.
 
-// The rings to draw: one per provider with accounts, or a single faint Claude placeholder
-// before the first snapshot.
-view.ringItems = function (state) {
+view.renderHeaderButton = function (v, state, actions) {
     const s = isObject(state) ? state : {};
-    if (!isObject(s.snapshot)) {
-        const loading = s.loading === true;
-        return [{
-            id: "claude",
-            provider: "anthropic",
-            icon: "claude",
-            tooltip: loading ? "Provider Manager · loading" : "Provider Manager · " + (s.error || "not loaded"),
-            percent: 0,
-            window: null,
-            placeholder: true,
-        }];
-    }
-    const out = [];
-    for (const provider of RING_PROVIDERS) {
-        const item = format.summarizeProviderRing(s.snapshot, provider);
-        if (item) {
-            out.push(item);
-        }
-    }
-    return out;
+    return ui.iconButton({
+        key: "pm-header-btn",
+        icon: format.headerIcon(s.snapshot),
+        label: "Subscriptions",
+        variant: "ghost",
+        size: "small",
+        pressed: s.headerPressed === true,
+        help: format.headerHelp(s.snapshot),
+        onPress: handler(v, call(actions, "pressHeaderButton")),
+    });
 };
-
-function ringButton(v, item, policy, pressed, actions) {
-    return ui.box(
-        {
-            key: "pm-ring-" + item.id,
-            role: "button",
-            w: RING_BUTTON,
-            h: RING_BUTTON,
-            radius: RING_BUTTON / 2,
-            fill: pressed ? "surface-selected" : undefined,
-            hover: "surface-hover",
-            hoverTransition: 0.15,
-            center: true,
-            opacity: item.placeholder ? 0.6 : undefined,
-            help: item.tooltip,
-            helpSide: "top",
-            onPress: handler(v, call(actions, "openQuick", item.id)),
-        },
-        [
-            ui.progressCircle({ size: RING_SIZE, strokeWidth: 1.1, track: "surface-4", percentage: item.percent, progress: ringColor(item.window, policy) }),
-            ui.box({ key: "pm-ring-icon-" + item.id, pin: { left: 0, right: 0, top: 0, bottom: 0 }, center: true }, [
-                ui.icon(item.icon, { size: RING_ICON, color: "icon-base" }),
-            ]),
-        ]
-    );
-}
-
-// A horizontal row of up to three rings pinned to the bottom-left corner.
-view.renderRings = function (v, state, actions) {
-    const s = isObject(state) ? state : {};
-    const items = view.ringItems(s).slice(0, 3);
-    if (items.length === 0) {
-        return null;
-    }
-    const policy = format.policyOf(s.snapshot);
-    return ui.row(
-        { key: "pm-rings", pin: RINGS_PIN, gap: 6, align: "center" },
-        items.map((item) => ringButton(v, item, policy, s.pressedRing === item.id, actions))
-    );
-};
+// ---------------------------------------------------------------------------------------------
+// Overlay.
 
 // The full-window overlay root: no fill and no press handler of its own, so clicks on empty
-// areas reach the chat; only the pinned rings and card take pointer events.
+// areas reach the chat; only the pinned quiet card takes pointer events. Null while it is hidden.
 view.renderOverlay = function (v, state, actions) {
     const s = isObject(state) ? state : {};
-    const rings = s.showRings === false ? null : view.renderRings(v, s, actions);
-    const card = s.cardVisible === true ? view.renderFloatingCard(v, s, actions) : null;
-    if (rings == null && card == null) {
+    if (s.cardVisible !== true) {
         return null;
     }
-    return ui.box({ key: "pm-overlay", w: "full", h: "full" }, [rings, card]);
+    return ui.box({ key: "pm-overlay", w: "full", h: "full" }, [view.renderQuietCard(v, s, actions)]);
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -603,14 +688,13 @@ view.renderPopover = function (v, state, actions) {
             ui.button({ key: "pop-refresh", text: "Refresh", variant: "ghost", size: "small", loading: s.loading === true, onPress: handler(v, call(actions, "refresh")) }),
             ui.spacer({ grow: 1 }),
             ui.button({
-                key: "pop-card",
-                text: s.cardVisible === true ? "Hide card" : "Show card",
+                key: "pop-all",
+                text: "All accounts",
                 variant: "neutral",
                 size: "small",
-                disabled: s.cardRoom === false,
-                help: s.cardRoom === false ? "Widen the window or close the side panel to float the card" : undefined,
+                help: "Open the full Usage panel",
                 helpSide: "top",
-                onPress: handler(v, call(actions, "toggleCard")),
+                onPress: handler(v, call(actions, "openUsagePanel")),
             }),
             ui.iconButton({ key: "pop-settings", icon: "outline-sliders", label: "Provider Manager settings", variant: "ghost", size: "small", onPress: handler(v, call(actions, "openSettings")) }),
         ])
@@ -702,11 +786,11 @@ view.renderSettingsPage = function (v, state, actions) {
     lists.push(
         ui.settingsList({ key: "visibility", title: "Rune UI visibility" }, [
             ui.settingsRow(
-                { id: "show-right-rail", title: "Floating chat card (auto on wide)", description: "Float the Subscriptions card in the chat's right margin when there is room" },
+                { id: "show-right-rail", title: "Quiet floating card (auto on wide)", description: "Float a quiet limits card in the chat's right margin whenever there is room" },
                 visibilitySwitch(v, s.showRightRail, actions, "setShowRightRail")
             ),
             ui.settingsRow(
-                { id: "float-min-width", title: "Auto-hide width", description: "Hide the floating card when the window is narrower than this" },
+                { id: "float-min-width", title: "Auto-hide width", description: "Hide the quiet card when the chat (window minus any side panel) is narrower than this" },
                 choiceRow(
                     v,
                     format.FLOAT_MIN_WIDTHS.map((n) => ({ value: n, label: String(n) })),
@@ -717,11 +801,7 @@ view.renderSettingsPage = function (v, state, actions) {
                 )
             ),
             ui.settingsRow(
-                { id: "show-titlebar", title: "Bottom-left provider rings", description: "One usage ring per provider in the bottom-left corner; click one for the quick popover" },
-                visibilitySwitch(v, s.showTitlebar, actions, "setShowTitlebar")
-            ),
-            ui.settingsRow(
-                { id: "show-config-dir", title: "Show config paths", description: "Show each account's config folder under its name in the card" },
+                { id: "show-config-dir", title: "Show config paths", description: "Show each account's config folder under its name in the Usage panel" },
                 visibilitySwitch(v, s.showConfigDir, actions, "setShowConfigDir")
             ),
         ])
