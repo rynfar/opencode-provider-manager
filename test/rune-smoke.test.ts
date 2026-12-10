@@ -294,11 +294,15 @@ const fmt = format as unknown as {
   policyTag(p: unknown): string;
   providerIcon(p: unknown): string;
   shortConfigDir(p: unknown): string;
+  windowPaceFraction(w: unknown, now: number): number | null;
+  pickPeakWindow(a: unknown): { id: string } | null;
+  summarizeProviderCircle(s: unknown, provider: string, now: number): { label: string; title: string; icon: string } | null;
+  formatShortAge(iso: string | undefined, now: number): string;
 };
 const ui = makeMockUi();
 const view = loadRune("view.js", { "@opencode/ui": ui }) as {
-  renderPanel(v: unknown, s: unknown, a: unknown): UiNode;
-  renderComposerMenu(v: unknown, s: unknown, a: unknown): UiNode;
+  renderRightRail(v: unknown, s: unknown, a: unknown): UiNode;
+  renderPopover(v: unknown, s: unknown, a: unknown): UiNode;
   renderSettingsPage(v: unknown, s: unknown, a: unknown): UiNode;
 };
 
@@ -323,9 +327,9 @@ test("plugin.toml declares the required manifest keys", () => {
   assert.equal(top.id, "provider-manager");
   assert.equal(top.name, "Provider Manager");
   assert.match(top.version ?? "", /^\d+\.\d+\.\d+$/);
-  assert.equal(top.contract, "1.15");
+  assert.equal(top.contract, "1.17");
   assert.equal(top.entry, "init.js");
-  assert.deepEqual(stores.map((s) => s.name).sort(), ["show-composer-pill", "show-config-dir", "show-titlebar"]);
+  assert.deepEqual(stores.map((s) => s.name).sort(), ["show-config-dir", "show-right-rail", "show-titlebar"]);
   for (const s of stores) assert.equal(s.scope, "global");
 });
 
@@ -499,153 +503,162 @@ test("displayName, windowSummary and policyTag", () => {
   assert.equal(fmt.policyTag({ ...POLICY, autoReturnOnReset: false }), "Auto");
   assert.equal(fmt.policyTag({ ...POLICY, autoRotate: false, autoReturnOnReset: false }), "Manual");
 });
+test("windowPaceFraction, pickPeakWindow and formatShortAge", () => {
+  // 5h window resetting in 4h: 1h of 5h elapsed.
+  const near = (a: number | null, b: number) => assert.ok(a != null && Math.abs(a - b) < 1e-9, `expected ~${b}, got ${String(a)}`);
+  near(fmt.windowPaceFraction(win("five_hour", 10, 4 * HOUR), NOW), 0.2);
+  near(fmt.windowPaceFraction(win("seven_day", 10, 3.5 * 24 * HOUR), NOW), 0.5);
+  assert.equal(fmt.windowPaceFraction(win("five_hour", 10, null), NOW), null, "no reset time");
+  assert.equal(fmt.windowPaceFraction(win("seven_day_opus", 10, HOUR), NOW), null, "no duration");
+  assert.equal(fmt.windowPaceFraction(win("five_hour", 10, 6 * HOUR), NOW), null, "reset beyond the window");
+  assert.equal(fmt.windowPaceFraction(win("five_hour", 10, -MIN), NOW), null, "reset already passed");
+  assert.equal(fmt.windowPaceFraction(null, NOW), null);
+
+  assert.equal(fmt.pickPeakWindow({ windows: [] }), null);
+  assert.equal(fmt.pickPeakWindow({ windows: [win("five_hour", 11, HOUR), win("seven_day", 85, HOUR)] })?.id, "seven_day");
+  assert.equal(fmt.pickPeakWindow({ windows: [win("seven_day", 90, HOUR), win("five_hour", 100, HOUR)] })?.id, "five_hour");
+
+  assert.equal(fmt.formatShortAge(iso(-10_000), NOW), "now");
+  assert.equal(fmt.formatShortAge(iso(-2 * MIN), NOW), "2m");
+  assert.equal(fmt.formatShortAge(iso(-3 * HOUR), NOW), "3h");
+  assert.equal(fmt.formatShortAge(undefined, NOW), "");
+});
+
+test("summarizeProviderCircle", () => {
+  const snap = populatedSnapshot();
+  assert.deepEqual(fmt.summarizeProviderCircle(snap, "anthropic", NOW), { label: "Centeva 0%", title: "Claude · Centeva · 5h 0% · 7d 69%", icon: "claude" });
+  assert.deepEqual(fmt.summarizeProviderCircle(snap, "openai", NOW), { label: "Codex 22%", title: "OpenAI · Codex · 5h 22% · 7d 51%", icon: "openai" });
+  assert.deepEqual(fmt.summarizeProviderCircle(snap, "antigravity", NOW), { label: "AGY 100%", title: "Antigravity · Claude / GPT 5h 100%", icon: "antigravity" });
+  assert.equal(fmt.summarizeProviderCircle(rotatedSnapshot(), "anthropic", NOW)?.label, "Kraken 3%");
+
+  // The weekly peak is not hidden behind a quiet 5h window.
+  const agy = { accounts: [{ id: "antigravity:x", provider: "antigravity", windows: [
+    win("g5", 11, HOUR, { group: "Gemini Models", kind: "session", windowDurationMins: 300 }),
+    win("g7", 85, 2 * 24 * HOUR, { group: "Gemini Models", kind: "weekly", windowDurationMins: 10080 }),
+  ] }] };
+  assert.deepEqual(fmt.summarizeProviderCircle(agy, "antigravity", NOW), { label: "AGY 85%", title: "Antigravity · Gemini 7d 85%", icon: "antigravity" });
+
+  const claudeOnly = { ...snap, accounts: snap.accounts.filter((a) => a.provider === "anthropic") };
+  assert.equal(fmt.summarizeProviderCircle(claudeOnly, "openai", NOW), null);
+  assert.equal(fmt.summarizeProviderCircle(claudeOnly, "antigravity", NOW), null);
+  assert.equal(fmt.summarizeProviderCircle({ accounts: [] }, "anthropic", NOW), null);
+  assert.equal(fmt.summarizeProviderCircle(null, "anthropic", NOW), null);
+});
+
 function recordingActions() {
   const calls: Array<[string, unknown[]]> = [];
-  const names = ["refresh", "promote", "unpin", "reorder", "setPolicy", "openSettings", "openPanel", "setShowTitlebar", "setShowComposerPill", "setShowConfigDir"];
+  const names = ["refresh", "promote", "unpin", "reorder", "setPolicy", "openSettings", "toggleRail", "closeRail", "setShowTitlebar", "setShowRightRail", "setShowConfigDir"];
   const actions: Record<string, (...args: unknown[]) => void> = {};
   for (const n of names) actions[n] = (...args: unknown[]) => void calls.push([n, args]);
   return { actions, calls };
 }
 
-test("renderPanel with a populated multi-provider snapshot", () => {
+test("renderRightRail with a populated multi-provider snapshot", () => {
   const { actions, calls } = recordingActions();
-  const tree = view.renderPanel(mockView, { snapshot: populatedSnapshot(), loading: false, nowMs: NOW }, actions);
-  const { texts, buttons, badges, byKey, rings } = inspect(tree);
-  for (const t of ["Subscriptions", "Centeva", "Kraken", "Rynfar", "Codex", "5h", "7d", "Opus", "Gemini", "Claude / GPT", "Team 5x", "Max 20x", "Pro", "Active"]) {
-    assert.ok(texts.includes(t), `panel is missing "${t}"`);
+  const tree = view.renderRightRail(mockView, { snapshot: populatedSnapshot(), loading: false, nowMs: NOW, lastCheckedAt: iso(-2 * MIN) }, actions);
+  const { texts, buttons, badges, byKey, rings, icons } = inspect(tree);
+  assert.equal(tree.props.key, "pm-rail-wrap");
+  assert.equal(tree.props.w, 252);
+  assert.equal(tree.props.h, "full");
+  const frame = byKey.get("pm-rail");
+  assert.equal(frame?.type, "frame");
+  assert.equal(frame?.props.fill, "bg-weak");
+  assert.equal(frame?.props.radius, 10);
+  assert.equal(byKey.get("rail-header")?.props.h, 28);
+  assert.equal(byKey.get("pm-rail-body")?.props.scrollY, true);
+  for (const t of ["Subscriptions", "2m", "Centeva", "Kraken", "Rynfar", "Codex", "5h", "7d", "Opus", "Gemini", "Claude / GPT", "Team 5x", "Max 20x", "Pro", "Active", "×"]) {
+    assert.ok(texts.includes(t), `rail is missing "${t}"`);
   }
-  for (const t of ["CLAUDE", "OPENAI", "ANTIGRAVITY", "Auto ↺", "2 reset credits"]) {
-    assert.ok(texts.includes(t), `panel is missing section text "${t}"`);
+  for (const t of ["CLAUDE", "OPENAI", "ANTIGRAVITY", "RECENT", "Auto ↺", "2 cr"]) {
+    assert.ok(texts.includes(t), `rail is missing section text "${t}"`);
   }
   assert.ok(texts.includes("1h 30m"), "countdown is shown without a prefix");
-  assert.ok(!texts.some((t) => t.startsWith("resets in")));
-  assert.ok(!texts.some((t) => t.includes("@example.com")), "emails stay out of the panel");
-  assert.ok(!texts.some((t) => t.includes("Team · 5x") || t.includes("5x · 5x")));
-  assert.equal(buttons.length, 0, "the panel uses icon buttons and micro controls only");
+  assert.ok(!texts.some((t) => t.includes("@example.com")), "emails stay out of the rail");
+  assert.equal(buttons.length, 0, "the rail uses icon buttons and micro controls only");
   assert.equal(badges.length, 0);
   assert.equal(rings.length, 6, "every account and Antigravity group has a progress ring");
-  // Only the last 4 lifecycle events are shown.
-  assert.ok(texts.includes("Centeva 5h exhausted"));
-  assert.ok(!texts.includes("Promoted Centeva"));
-  // Config folders are shown compactly by default; provider logos sit beside every section title.
-  for (const t of ["…/claude-accounts/centeva", "…/claude-accounts/kraken", "…/claude-accounts/rynfar", "~/.codex", "~/.gemini/antigravity"]) {
-    assert.ok(texts.includes(t), `panel is missing config dir "${t}"`);
+  assert.ok(rings.every((r) => r.props.size === 11));
+  // No nested cards: the only frame is the rail itself.
+  const frames: UiNode[] = [];
+  walk(tree, (n) => { if (n.type === "frame") frames.push(n); });
+  assert.equal(frames.length, 1);
+  // Only the 3 latest lifecycle events.
+  assert.ok(texts.includes("Rotated to Kraken"));
+  assert.ok(!texts.includes("Centeva 5h exhausted"));
+  for (const t of ["…/claude-accounts/centeva", "~/.codex", "~/.gemini/antigravity"]) {
+    assert.ok(texts.includes(t), `rail is missing config dir "${t}"`);
   }
-  assert.equal(byKey.get("cfg-anthropic:centeva")?.props.h, 13);
-  assert.deepEqual(inspect(tree).icons, ["claude", "openai", "antigravity"]);
-  // Narrow (or unknown) width keeps the content compact instead of stretching.
-  assert.equal(byKey.get("pm-body")?.props.maxW, 320);
-  assert.equal(byKey.get("pm-columns"), undefined);
-
-  const refresh = byKey.get("refresh");
-  assert.equal(refresh?.type, "iconButton");
-  assert.equal(byKey.get("open-settings")?.type, "iconButton");
-  assert.equal(byKey.get("up-centeva")?.props.onPress, undefined, "top account cannot move up");
-  assert.equal(byKey.get("up-centeva")?.props.opacity, 0.25);
-  assert.equal(byKey.get("down-rynfar")?.props.onPress, undefined, "bottom account cannot move down");
-  assert.equal(byKey.get("promote-centeva"), undefined, "the active account shows a tag, not a button");
+  assert.deepEqual(icons, ["claude", "openai", "antigravity"]);
+  // The active account gets the subtle highlight; meters carry an even-use pace tick.
   assert.equal(byKey.get("claude-centeva")?.props.fill, "surface-1");
+  assert.equal(byKey.get("claude-centeva")?.props.mx, -6);
   assert.equal(byKey.get("claude-kraken")?.props.fill, undefined);
+  const centevaMeters = inspect(byKey.get("claude-centeva"));
+  assert.ok(centevaMeters.byKey.has("pace"), "5h window resetting in 4h shows a pace tick");
+  assert.equal(byKey.get("up-centeva")?.props.onPress, undefined, "top account cannot move up");
+  assert.equal(byKey.get("promote-centeva"), undefined);
+
   (byKey.get("up-kraken")?.props.onPress as () => void)();
   (byKey.get("promote-rynfar")?.props.onPress as () => void)();
-  (refresh?.props.onPress as () => void)();
+  (byKey.get("refresh")?.props.onPress as () => void)();
   (byKey.get("open-settings")?.props.onPress as () => void)();
+  (byKey.get("rail-close")?.props.onPress as () => void)();
   assert.deepEqual(calls, [
     ["reorder", [["kraken", "centeva", "rynfar"]]],
     ["promote", ["rynfar"]],
     ["refresh", []],
     ["openSettings", []],
+    ["closeRail", []],
   ]);
 
-  // A pinned account offers an unpin micro control; a 0% Fable window stays hidden.
-  const pinnedSnap = populatedSnapshot();
-  pinnedSnap.accounts[1] = { ...pinnedSnap.accounts[1]!, pinned: true, windows: [...(pinnedSnap.accounts[1]!.windows as unknown[]), { id: "weekly_scoped:fable", kind: "model", label: "Fable · Weekly", usedPercent: 0, exhausted: false }] } as (typeof pinnedSnap.accounts)[number];
-  const pinned = inspect(view.renderPanel(mockView, { snapshot: pinnedSnap, nowMs: NOW }, actions));
-  assert.ok(pinned.texts.includes("Pinned"));
-  assert.ok(!pinned.texts.includes("Fable"));
-  (pinned.byKey.get("unpin-kraken")?.props.onPress as () => void)();
-  assert.deepEqual(calls[calls.length - 1], ["unpin", []]);
-});
-test("renderPanel hides config folders when disabled", () => {
-  const { actions } = recordingActions();
-  const hidden = inspect(view.renderPanel(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, showConfigDir: false }, actions));
+  const hidden = inspect(view.renderRightRail(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, showConfigDir: false }, actions));
   assert.ok(!hidden.texts.some((t) => t.includes("claude-accounts") || t === "~/.codex" || t === "~/.gemini/antigravity"));
-  assert.equal(hidden.byKey.get("cfg-anthropic:centeva"), undefined);
-  assert.ok(hidden.texts.includes("Centeva"));
 });
 
-test("renderPanel switches to two compact columns on wide panes", () => {
+test("renderRightRail empty, loading and unreachable states", () => {
   const { actions } = recordingActions();
-  const narrow = inspect(view.renderPanel(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, width: 560 }, actions));
-  assert.equal(narrow.byKey.get("pm-columns"), undefined);
-  assert.equal(narrow.byKey.get("pm-body")?.props.maxW, 320);
-
-  const wide = inspect(view.renderPanel(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, width: 900 }, actions));
-  const columns = wide.byKey.get("pm-columns");
-  assert.equal(columns?.type, "row");
-  assert.equal(wide.byKey.get("pm-body")?.props.maxW, 650);
-  const left = inspect(wide.byKey.get("pm-col-left"));
-  const right = inspect(wide.byKey.get("pm-col-right"));
-  assert.equal(wide.byKey.get("pm-col-left")?.props.w, 320);
-  assert.equal(wide.byKey.get("pm-col-right")?.props.w, 320);
-  assert.ok(left.byKey.has("sec-anthropic") && !left.byKey.has("sec-openai"));
-  for (const k of ["sec-openai", "sec-antigravity", "sec-events"]) assert.ok(right.byKey.has(k), `right column is missing ${k}`);
-
-  // Just past the breakpoint the columns shrink to fit rather than overflow.
-  const tight = inspect(view.renderPanel(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, width: 600 }, actions));
-  assert.equal(tight.byKey.get("pm-col-left")?.props.w, 285);
-
-  // A single provider stays in one compact column even when wide.
-  const claudeOnly = { ...populatedSnapshot(), recentEvents: [] };
-  claudeOnly.accounts = claudeOnly.accounts.filter((a) => a.provider === "anthropic");
-  const solo = inspect(view.renderPanel(mockView, { snapshot: claudeOnly, nowMs: NOW, width: 900 }, actions));
-  assert.equal(solo.byKey.get("pm-columns"), undefined);
-});
-
-test("renderPanel empty, loading and unreachable states", () => {
-  const { actions } = recordingActions();
-  const unreachable = inspect(view.renderPanel(mockView, { snapshot: null, loading: false, error: "Not Found", nowMs: NOW }, actions));
+  const unreachable = inspect(view.renderRightRail(mockView, { snapshot: null, loading: false, error: "Not Found", nowMs: NOW }, actions));
   assert.ok(unreachable.texts.includes("Server plugin not loaded"));
-  assert.ok(unreachable.texts.some((t) => t.includes("opencode-provider-manager")));
   assert.ok(unreachable.texts.some((t) => t.includes('"plugins"') && t.includes("/reload")));
-  assert.ok(!unreachable.texts.some((t) => /restart/i.test(t)), "notice should not ask for a restart");
   assert.ok(unreachable.buttons.some((b) => b.props.text === "Retry"));
-
-  const loading = inspect(view.renderPanel(mockView, { snapshot: null, loading: true, nowMs: NOW }, actions));
-  assert.ok(loading.texts.includes("Subscriptions"));
-
-  const empty = inspect(view.renderPanel(mockView, { snapshot: { accounts: [], policy: POLICY }, nowMs: NOW }, actions));
+  const loading = inspect(view.renderRightRail(mockView, { snapshot: null, loading: true, nowMs: NOW }, actions));
+  assert.ok(loading.byKey.has("loading"));
+  const empty = inspect(view.renderRightRail(mockView, { snapshot: { accounts: [], policy: POLICY }, nowMs: NOW }, actions));
   assert.ok(empty.texts.includes("No subscription accounts detected yet."));
-
-  const bare = inspect(view.renderPanel(mockView, undefined, undefined));
-  assert.ok(bare.texts.includes("Server plugin not loaded"));
+  assert.ok(inspect(view.renderRightRail(mockView, undefined, undefined)).texts.includes("Server plugin not loaded"));
 });
 
-test("renderComposerMenu", () => {
+test("renderPopover", () => {
   const { actions, calls } = recordingActions();
-  const populated = inspect(view.renderComposerMenu(mockView, { snapshot: rotatedSnapshot(), nowMs: NOW }, actions));
+  const tree = view.renderPopover(mockView, { snapshot: rotatedSnapshot(), nowMs: NOW }, actions);
+  assert.equal(tree.props.w, "full", "the popover fills its host frame");
+  const populated = inspect(tree);
   assert.ok(populated.texts.includes("Kraken") && populated.texts.includes("Centeva"));
   assert.ok(populated.texts.includes("5h 100% · 7d 70%"));
   assert.ok(populated.texts.includes("Active"));
-  assert.equal(populated.rings.length, 3);
-  assert.deepEqual(populated.icons, ["claude"]);
-  const full = inspect(view.renderComposerMenu(mockView, { snapshot: populatedSnapshot(), nowMs: NOW }, actions));
+  assert.equal(populated.byKey.get("pop-rail")?.props.text, "Show rail");
+  assert.equal(populated.byKey.get("pop-settings")?.type, "iconButton");
+  const full = inspect(view.renderPopover(mockView, { snapshot: populatedSnapshot(), nowMs: NOW, railVisible: true }, actions));
   assert.ok(full.texts.includes("Codex") && full.texts.includes("Gemini") && full.texts.includes("Claude / GPT"));
+  assert.equal(full.byKey.get("pop-rail")?.props.text, "Hide rail");
   assert.ok(full.texts.includes("1h 30m"));
   assert.equal(full.rings.length, 6);
   assert.deepEqual(full.icons, ["claude", "openai", "antigravity", "antigravity"]);
-  (populated.byKey.get("menu-promote-centeva")?.props.onPress as () => void)();
-  (populated.byKey.get("menu-refresh")?.props.onPress as () => void)();
-  (populated.byKey.get("menu-open")?.props.onPress as () => void)();
-  assert.deepEqual(calls.map((c) => c[0]), ["promote", "refresh", "openPanel"]);
-
-  const empty = inspect(view.renderComposerMenu(mockView, { snapshot: null, error: "down", nowMs: NOW }, actions));
-  assert.ok(empty.texts.includes("Provider Manager unavailable"));
+  // Antigravity rows show the peak window (Gemini 7d 30% beats 5h 10%) with a window tag.
+  const gemini = inspect(full.byKey.get("pop-antigravity:default-Gemini Models"));
+  assert.ok(gemini.texts.includes("30%") && gemini.texts.includes("7d"));
+  (populated.byKey.get("pop-promote-centeva")?.props.onPress as () => void)();
+  (populated.byKey.get("pop-refresh")?.props.onPress as () => void)();
+  (populated.byKey.get("pop-rail")?.props.onPress as () => void)();
+  (populated.byKey.get("pop-settings")?.props.onPress as () => void)();
+  assert.deepEqual(calls.map((c) => c[0]), ["promote", "refresh", "toggleRail", "openSettings"]);
+  const empty = inspect(view.renderPopover(mockView, { snapshot: null, error: "down", nowMs: NOW }, actions));
+  assert.ok(empty.texts.includes("Server plugin not loaded"));
 });
 test("renderSettingsPage", () => {
   const { actions, calls } = recordingActions();
   const snap = populatedSnapshot();
-  const tree = view.renderSettingsPage(mockView, { snapshot: { ...snap, policy: { ...POLICY, pinnedClaudeAccount: "kraken" } }, nowMs: NOW, showTitlebar: true, showComposerPill: false }, actions);
+  const tree = view.renderSettingsPage(mockView, { snapshot: { ...snap, policy: { ...POLICY, pinnedClaudeAccount: "kraken" } }, nowMs: NOW, showTitlebar: true, showRightRail: false }, actions);
   const lists: string[] = [];
   walk(tree, (n) => {
     if (n.type === "settingsList") lists.push(String(n.props.title));
@@ -657,14 +670,21 @@ test("renderSettingsPage", () => {
   (buttons.find((b) => b.props.key === "threshold-95")?.props.onPress as () => void)();
   (buttons.find((b) => b.props.key === "poll-300")?.props.onPress as () => void)();
   (buttons.find((b) => b.props.key === "set-unpin-kraken")?.props.onPress as () => void)();
-  (switches[3]!.props.onChange as (e: unknown) => void)({ checked: true });
+  (switches[2]!.props.onChange as (e: unknown) => void)({ checked: true });
   assert.deepEqual(calls, [
     ["setPolicy", [{ autoRotate: false }]],
     ["setPolicy", [{ exhaustThresholdPercent: 95 }]],
     ["setPolicy", [{ pollIntervalSeconds: 300 }]],
     ["unpin", []],
-    ["setShowComposerPill", [true]],
+    ["setShowRightRail", [true]],
   ]);
+  assert.equal(switches[2]!.props.checked, false);
+  assert.equal(switches[3]!.props.checked, true);
+  const visibilityIds: string[] = [];
+  walk(tree, (n) => {
+    if (n.type === "settingsRow" && String(n.props.id).startsWith("show-")) visibilityIds.push(String(n.props.id));
+  });
+  assert.deepEqual(visibilityIds, ["show-right-rail", "show-titlebar", "show-config-dir"]);
   assert.equal(buttons.find((b) => b.props.key === "threshold-100")?.props.variant, "primary");
 
   const offline = inspect(view.renderSettingsPage(mockView, { snapshot: null, nowMs: NOW }, actions));
@@ -680,82 +700,47 @@ test("renderSettingsPage", () => {
   assert.deepEqual(calls[calls.length - 1], ["setShowConfigDir", [false]]);
 });
 
-test("init.js unwraps { output: snapshot } envelope from /api/rpc", async () => {
-  const snapshot = populatedSnapshot();
-  const pending: Array<Promise<unknown>> = [];
-  let titlebarSpec: { show(): { label?: string } | null } | null = null;
-  const noopSignal = { Connect: () => ({ Connected: true, Disconnect() {} }) };
-  const store = (initial: unknown) => ({ Get: () => initial, Set() {}, Version: () => 0, Changed: noopSignal });
-  const services: Record<string, unknown> = {
-    Server: {
-      RpcAsync: async () => ({ ok: true, status: 200, json: { output: snapshot }, text: "" }),
-      OnEvent: () => noopSignal,
-      IsLive: () => true,
-      Connected: noopSignal,
-    },
-    Layout: { TogglePanel() {}, OpenPanel() {}, OpenSettings() {}, PanelState: () => "visible" },
-    Toast: { Show() {} },
-    Store: { Value: (_n: string, d: unknown) => store(d) },
-    I18n: { Direction: () => "ltr" },
-    System: { Now: () => NOW },
-  };
-  let version = 0;
-  const ctx = {
-    id: "provider-manager",
-    GetService: (name: string) => services[name],
-    CreateSignal: () => ({ Fire: () => void version++, Version: () => version, Connect: () => ({ Disconnect() {} }) }),
-    BindHotState: () => {},
-    Disposing: noopSignal,
-    AddPanel: () => ({ Withdraw() {}, Refresh() {} }),
-    AddTitlebarItem: (spec: { show(): { label?: string } | null }) => {
-      titlebarSpec = spec;
-      return { Withdraw() {}, Refresh() {} };
-    },
-    AddComposerPill: () => ({ Withdraw() {}, Refresh() {} }),
-    AddSettingsPage: () => ({ Withdraw() {}, Refresh() {} }),
-    AddCommand: () => ({ Withdraw() {}, Refresh() {} }),
-  };
-  const task = {
-    spawn: (fn: () => unknown) => {
-      pending.push(Promise.resolve().then(fn));
-      return {};
-    },
-    delay: () => ({}),
-    cancel() {},
-  };
-  const pluginLib = { defineWindow: (setup: (c: unknown) => void) => ({ setup }) };
-  const half = loadRune("init.js", { "@opencode/plugin": pluginLib, "@opencode/ui": ui }, { task }) as { setup(c: unknown): void };
-  half.setup(ctx);
-  while (pending.length > 0) await pending.shift();
-  const shown = titlebarSpec ? (titlebarSpec as { show(): { label?: string } | null }).show() : null;
-  assert.ok(shown && typeof shown.label === "string" && shown.label.toLowerCase().includes("centeva"), `expected titlebar label with centeva, got ${JSON.stringify(shown)}`);
-});
+type Spec = Record<string, unknown>;
+type TitlebarView = { label: string; icon: string; title?: string; busy?: boolean; pressed?: boolean } | null;
 
-test("init.js registers every contribution against a mock host", async () => {
-  const contributions: Record<string, Array<Record<string, unknown>>> = {};
-  const add = (kind: string) => (spec: Record<string, unknown>) => {
+interface Harness {
+  contributions: Record<string, Spec[]>;
+  rpcCalls: Array<[string, string, unknown]>;
+  rpcEvents: { listeners: Array<(...a: unknown[]) => void> };
+  toasts: unknown[];
+  delays: number[];
+  popoverCalls: Array<[string, unknown]>;
+  popover: { open: boolean };
+  hot: { save?: () => unknown; load?: (s: unknown) => void };
+  settle(): Promise<void>;
+}
+
+function signal() {
+  const listeners: Array<(...a: unknown[]) => void> = [];
+  return {
+    listeners,
+    Connect(cb: (...a: unknown[]) => void) {
+      listeners.push(cb);
+      return { Connected: true, Disconnect() {} };
+    },
+  };
+}
+
+function setupInit(rpc: (method: string) => Promise<unknown>, storeDefaults: Record<string, unknown> = {}): Harness {
+  const contributions: Record<string, Spec[]> = {};
+  const add = (kind: string) => (spec: Spec) => {
     (contributions[kind] ??= []).push(spec);
     return { Withdraw() {}, Refresh() {} };
   };
-  const signal = () => {
-    const listeners: Array<(...a: unknown[]) => void> = [];
-    return {
-      listeners,
-      Connect(cb: (...a: unknown[]) => void) {
-        listeners.push(cb);
-        return { Connected: true, Disconnect() {} };
-      },
-    };
-  };
   const rpcCalls: Array<[string, string, unknown]> = [];
-  const snapshot = populatedSnapshot();
   const rpcEvents = signal();
-  const connected = signal();
-  const disposing = signal();
   const toasts: unknown[] = [];
   const pending: Array<Promise<unknown>> = [];
-  const store = (initial: unknown) => {
-    let v = initial;
+  const popoverCalls: Array<[string, unknown]> = [];
+  const popover = { open: false };
+  const hot: Harness["hot"] = {};
+  const store = (name: string, initial: unknown) => {
+    let v = name in storeDefaults ? storeDefaults[name] : initial;
     let ver = 0;
     return { Get: () => v, Set: (x: unknown) => { v = x; ver++; }, Version: () => ver, Changed: signal() };
   };
@@ -763,18 +748,33 @@ test("init.js registers every contribution against a mock host", async () => {
     Server: {
       RpcAsync: async (id: string, method: string, input: unknown) => {
         rpcCalls.push([id, method, input]);
-        return { ok: true, status: 200, json: { data: snapshot }, text: "" };
+        return rpc(method);
       },
       OnEvent: (prefix: string) => {
         assert.equal(prefix, "rpc");
         return rpcEvents;
       },
       IsLive: () => true,
-      Connected: connected,
+      Connected: signal(),
     },
-    Layout: { TogglePanel() {}, OpenPanel() {}, OpenSettings() {}, PanelState: () => "visible" },
+    Layout: { OpenSettings: (id: string) => void popoverCalls.push(["OpenSettings", id]) },
+    Popover: {
+      Toggle: (spec: unknown) => {
+        popoverCalls.push(["Toggle", spec]);
+        popover.open = !popover.open;
+      },
+      Open: (spec: unknown) => {
+        popoverCalls.push(["Open", spec]);
+        popover.open = true;
+      },
+      Close: () => {
+        popoverCalls.push(["Close", null]);
+        popover.open = false;
+      },
+      IsOpen: (id: string) => id === "quick" && popover.open,
+    },
     Toast: { Show: (t: unknown) => void toasts.push(t) },
-    Store: { Value: (_n: string, d: unknown) => store(d) },
+    Store: { Value: (n: string, d: unknown) => store(n, d) },
     I18n: { Direction: () => "ltr" },
     System: { Now: () => NOW },
   };
@@ -783,11 +783,16 @@ test("init.js registers every contribution against a mock host", async () => {
     id: "provider-manager",
     GetService: (name: string) => services[name],
     CreateSignal: () => ({ Fire: () => void version++, Version: () => version, Connect() { return { Disconnect() {} }; } }),
-    BindHotState: () => {},
-    Disposing: disposing,
+    BindHotState: (save: () => unknown, load: (s: unknown) => void) => {
+      hot.save = save;
+      hot.load = load;
+    },
+    Disposing: signal(),
     AddPanel: add("panel"),
     AddTitlebarItem: add("titlebar"),
     AddComposerPill: add("pill"),
+    AddPopover: add("popover"),
+    AddSlot: add("slot"),
     AddSettingsPage: add("settings"),
     AddCommand: add("command"),
   };
@@ -797,8 +802,8 @@ test("init.js registers every contribution against a mock host", async () => {
       pending.push(Promise.resolve().then(fn));
       return {};
     },
-    delay: (s: number) => {
-      delays.push(s);
+    delay: (sec: number) => {
+      delays.push(sec);
       return {};
     },
     cancel() {},
@@ -806,39 +811,135 @@ test("init.js registers every contribution against a mock host", async () => {
   const pluginLib = { defineWindow: (setup: (c: unknown) => void) => ({ setup }) };
   const half = loadRune("init.js", { "@opencode/plugin": pluginLib, "@opencode/ui": ui }, { task }) as { setup(c: unknown): void };
   half.setup(ctx);
-  while (pending.length > 0) await pending.shift();
+  return {
+    contributions,
+    rpcCalls,
+    rpcEvents,
+    toasts,
+    delays,
+    popoverCalls,
+    popover,
+    hot,
+    async settle() {
+      while (pending.length > 0) await pending.shift();
+    },
+  };
+}
 
-  assert.equal(contributions.panel?.[0]?.id, "main");
-  assert.equal(contributions.titlebar?.[0]?.id, "status");
-  assert.equal(contributions.pill?.[0]?.id, "active-sub");
-  assert.equal(contributions.settings?.[0]?.id, "settings");
-  assert.deepEqual(contributions.command?.map((c) => c.id), ["toggle-panel", "refresh"]);
-  assert.equal(contributions.panel?.[0]?.width, 300);
+const showCircle = (h: Harness, id: string): TitlebarView => {
+  const spec = h.contributions.titlebar!.find((c) => c.id === id)!;
+  return (spec.show as () => TitlebarView)();
+};
+const renderRail = (h: Harness, width: number): UiNode | null =>
+  (h.contributions.slot![0]!.render as (v: unknown, p: unknown) => UiNode | null)(mockView, { width, height: 800 });
+
+test("init.js unwraps { output: snapshot } envelope from /api/rpc", async () => {
+  const snapshot = populatedSnapshot();
+  const h = setupInit(async () => ({ ok: true, status: 200, json: { output: snapshot }, text: "" }));
+  await h.settle();
+  const shown = showCircle(h, "claude");
+  assert.ok(shown && shown.label.toLowerCase().includes("centeva"), `expected circle label with centeva, got ${JSON.stringify(shown)}`);
+});
+
+test("init.js registers three circles, a quick popover, a right rail, settings and two commands", async () => {
+  const snapshot = populatedSnapshot();
+  const h = setupInit(async () => ({ ok: true, status: 200, json: { data: snapshot }, text: "" }));
+  const { contributions } = h;
+
+  // Before the first snapshot: one loading circle, not three.
+  assert.deepEqual(showCircle(h, "claude"), { label: "Limits", title: "Provider Manager: loading", icon: "claude", busy: true, pressed: false });
+  assert.equal(showCircle(h, "openai"), null);
+  assert.equal(showCircle(h, "antigravity"), null);
+  await h.settle();
+
+  assert.equal(contributions.panel, undefined, "no side panel");
+  assert.equal(contributions.pill, undefined, "nothing above the composer");
+  assert.deepEqual(contributions.titlebar?.map((c) => c.id), ["claude", "openai", "antigravity"]);
+  assert.deepEqual(contributions.popover?.map((c) => c.id), ["quick"]);
+  assert.equal(contributions.popover?.[0]?.width, 288);
+  assert.equal(contributions.slot?.length, 1);
+  assert.equal(contributions.slot?.[0]?.at, "window.right");
+  assert.equal(contributions.slot?.[0]?.id, "rail");
+  assert.equal(contributions.settings?.length, 1);
+  assert.deepEqual(contributions.command?.map((c) => c.id), ["toggle-rail", "refresh"]);
   assert.equal((contributions.command?.[0]?.slash as { name: string }).name, "providers");
-  assert.deepEqual(delays, [30]);
-  assert.deepEqual(rpcCalls[0], ["provider-manager", "getSnapshot", { refreshIfStale: true }]);
+  assert.equal(contributions.command?.[0]?.bind, "mod+shift+u");
+  assert.deepEqual(h.delays, [30]);
+  assert.deepEqual(h.rpcCalls[0], ["provider-manager", "getSnapshot", { refreshIfStale: true }]);
 
-  const titlebar = (contributions.titlebar![0]!.show as () => { label: string; icon: string })();
-  assert.equal(titlebar.label, "Centeva 0%");
-  assert.equal(titlebar.icon, "claude");
-  const pill = (contributions.pill![0]!.show as (p: unknown) => { label: string; tone?: string; icon: string })({ sessionId: "s", directory: "/" });
-  assert.equal(pill.label, "Centeva · 5h 0% · 7d 69%");
-  assert.equal(pill.tone, "success");
-  assert.equal(pill.icon, "claude");
-  const panelTree = (contributions.panel![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, { width: 340 });
-  assert.ok(inspect(panelTree).texts.includes("Kraken"));
-  assert.ok(inspect(panelTree).texts.includes("…/claude-accounts/centeva"));
-  const widePanel = inspect((contributions.panel![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, { width: 800 }));
-  assert.equal(widePanel.byKey.get("pm-columns")?.type, "row");
-  assert.ok((contributions.settings![0]!.entries as Array<{ id: string }>).some((e) => e.id === "show-config-dir"));
+  assert.deepEqual(showCircle(h, "claude"), { label: "Centeva 0%", title: "Claude · Centeva · 5h 0% · 7d 69%", icon: "claude", pressed: false });
+  assert.equal(showCircle(h, "openai")?.label, "Codex 22%");
+  assert.equal(showCircle(h, "antigravity")?.label, "AGY 100%");
+
+  // Clicking a circle toggles the quick popover anchored to that circle; only it shows pressed.
+  (contributions.titlebar![1]!.run as () => void)();
+  assert.deepEqual(h.popoverCalls[0], ["Toggle", { id: "quick", anchorKey: "plugin-titlebar-provider-manager.openai", triggerKey: "plugin-titlebar-provider-manager.openai", side: "top", align: "start", gap: 8 }]);
+  assert.equal(showCircle(h, "openai")?.pressed, true);
+  assert.equal(showCircle(h, "claude")?.pressed, false);
+  // Clicking another circle while open moves the popover rather than closing it.
+  (contributions.titlebar![0]!.run as () => void)();
+  assert.equal(h.popoverCalls[1]![0], "Open");
+  assert.equal((h.popoverCalls[1]![1] as { anchorKey: string }).anchorKey, "plugin-titlebar-provider-manager.claude");
+  assert.equal(showCircle(h, "claude")?.pressed, true);
+  // Clicking the same circle again closes it.
+  (contributions.titlebar![0]!.run as () => void)();
+  assert.equal(h.popoverCalls[2]![0], "Toggle");
+  assert.equal(h.popover.open, false);
+  assert.equal(showCircle(h, "claude")?.pressed, false);
+
+  // The popover fills its frame.
+  const popTree = (contributions.popover![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {});
+  assert.equal(popTree.props.w, "full");
+  assert.ok(inspect(popTree).texts.includes("Kraken"));
+
+  // The rail: nothing below 1120pt, the full rail from there.
+  assert.equal(renderRail(h, 1000), null);
+  const rail = renderRail(h, 1280);
+  assert.ok(rail);
+  assert.equal(rail.props.w, 252);
+  const railInfo = inspect(rail);
+  assert.ok(railInfo.texts.includes("Kraken") && railInfo.texts.includes("…/claude-accounts/centeva"));
+  // × collapses it even on a wide window.
+  (railInfo.byKey.get("rail-close")?.props.onPress as () => void)();
+  assert.equal(renderRail(h, 1280), null);
+  // The popover's "Show rail" re-opens it and closes the popover.
+  (contributions.titlebar![0]!.run as () => void)();
+  assert.equal(h.popover.open, true);
+  const pop = inspect((contributions.popover![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {}));
+  assert.equal(pop.byKey.get("pop-rail")?.props.text, "Show rail");
+  (pop.byKey.get("pop-rail")?.props.onPress as () => void)();
+  assert.equal(h.popover.open, false);
+  assert.ok(renderRail(h, 1280));
+  // /providers toggles it closed, then forces it open even on a narrow window.
+  (contributions.command![0]!.run as () => void)();
+  assert.equal(renderRail(h, 1280), null);
+  assert.equal(renderRail(h, 900), null);
+  (contributions.command![0]!.run as () => void)();
+  assert.ok(renderRail(h, 900), "toggling on a narrow window forces the rail open");
+  // The override survives hot reloads.
+  assert.equal((h.hot.save!() as { railOverride: unknown }).railOverride, "open");
+
+  // Settings render and list the three visibility entries.
+  const entries = (contributions.settings![0]!.entries as Array<{ id: string }>).map((e) => e.id);
+  for (const id of ["show-right-rail", "show-titlebar", "show-config-dir"]) assert.ok(entries.includes(id), `settings entries missing ${id}`);
+  assert.ok(!entries.includes("show-composer-pill"));
   inspect((contributions.settings![0]!.render as (v: unknown, p: unknown) => UiNode)(mockView, {}));
-  inspect((contributions.pill![0]!.renderMenu as (v: unknown, p: unknown) => UiNode)(mockView, {}));
 
   // A pushed snapshot with a new auto-rotation event raises a toast.
   const pushed = { ...rotatedSnapshot(), recentEvents: [{ id: "new-1", timestamp: iso(0), kind: "auto_rotated", provider: "anthropic", summary: "Rotated to Kraken" }, ...snapshot.recentEvents] };
-  for (const l of rpcEvents.listeners) l({ type: "rpc.provider-manager.snapshot", data: { data: pushed }, serverId: "local" });
-  for (const l of rpcEvents.listeners) l({ type: "rpc.other-plugin.snapshot", data: { data: snapshot }, serverId: "local" });
-  while (pending.length > 0) await pending.shift();
-  assert.equal(toasts.length, 1);
-  assert.equal((contributions.titlebar![0]!.show as () => { label: string })().label, "Kraken 3%");
+  for (const l of h.rpcEvents.listeners) l({ type: "rpc.provider-manager.snapshot", data: { data: pushed }, serverId: "local" });
+  for (const l of h.rpcEvents.listeners) l({ type: "rpc.other-plugin.snapshot", data: { data: snapshot }, serverId: "local" });
+  await h.settle();
+  assert.equal(h.toasts.length, 1);
+  assert.equal(showCircle(h, "claude")?.label, "Kraken 3%");
+  assert.equal(showCircle(h, "openai"), null, "the pushed snapshot has no OpenAI accounts");
+});
+
+test("init.js keeps the rail closed when disabled, unless explicitly opened", async () => {
+  const h = setupInit(async () => ({ ok: true, status: 200, json: populatedSnapshot(), text: "" }), { "show-right-rail": false, "show-titlebar": false });
+  await h.settle();
+  assert.equal(renderRail(h, 1600), null);
+  assert.equal(showCircle(h, "claude"), null, "circles hide when disabled");
+  (h.contributions.command![0]!.run as () => void)();
+  assert.ok(renderRail(h, 1600));
 });

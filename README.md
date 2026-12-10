@@ -118,10 +118,9 @@ Each account's slug is the last segment of its directory name, lowercased (`cent
 
 ## Rune UI
 
-- **Subscriptions panel:** live quotas, reset countdowns, the rotation order and recent events. Toggle it with `/providers`, `mod+shift+u` or the **Toggle Subscriptions panel** command. **Refresh subscription limits** re-probes every provider.
-- **Composer pill:** shows the active subscription's usage. Click it for a quick-switch popover to promote a different Claude account.
-- **Titlebar status:** a compact indicator of the active account's usage. Click it to open the panel.
-- **Settings page** (Settings → Provider Manager): auto-rotate, auto-return, exhaustion threshold, poll interval, and whether to show the titlebar indicator and composer pill.
+- **Bottom-left provider circles:** up to 3 compact circles (`claude`, `openai`, `antigravity`) in the sidebar footer with monochrome provider SVG logos. Hover a circle to reveal its compact usage readout; click any circle to open the **quick popover** (live quotas, one-click Claude account switching, refresh, and right-rail toggle).
+- **Auto-collapsing right rail (`window.right`, contract `1.17`):** a 252pt floating dark rail that opens automatically when the window is wide enough (`>= 1120pt`) and collapses to 0pt when narrow. Shows 3pt usage bars with even-use pace tick marks, reset countdowns, optional compact config folder paths, inline Claude priority controls (`Use`, `↑`, `↓`), and recent lifecycle events. Toggle it anytime with `/providers`, `mod+shift+u`, the popover's **Show/Hide rail** button, or the rail's `×` button.
+- **Settings page** (Settings → Provider Manager): auto-rotate, auto-return on reset, exhaustion threshold, poll interval, Claude priority order (with full config paths), and visibility toggles for the right rail, bottom-left circles, and config paths.
 - **Toasts:** shown live for automatic rotations ("Claude account rotated") and resets ("Claude account restored").
 
 ## Agent tools

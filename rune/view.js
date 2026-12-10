@@ -1,4 +1,4 @@
-// Declarative UI builders for the Provider Manager panel, composer pill menu and settings page.
+// Declarative UI builders for the Provider Manager right rail, quick popover and settings page.
 // Every function is synchronous and pure over (state, actions) so renders stay cheap.
 const ui = require("@opencode/ui");
 const format = require("./format.js");
@@ -6,31 +6,30 @@ const format = require("./format.js");
 const view = {};
 
 // Shared frozen styles.
-const TITLE = Object.freeze({ size: 13, weight: "semibold", lineHeight: 16, tracking: -0.04, color: "text-strong" });
-const STAMP = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-faint", tabular: true });
-const SECTION = Object.freeze({ size: 10.5, weight: "medium", lineHeight: 14, tracking: 0.5, color: "text-faint" });
-const SECTION_META = Object.freeze({ size: 10.5, weight: "regular", lineHeight: 14, color: "text-faint" });
-const NAME = Object.freeze({ size: 12.5, weight: "medium", lineHeight: 16, color: "text-strong", truncate: true, shrink: true, minW: 0 });
-const PLAN = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-faint", truncate: true, shrink: true, minW: 0 });
+const RAIL_TITLE = Object.freeze({ size: 12, weight: "medium", lineHeight: 15, color: "text-strong" });
+const RAIL_STAMP = Object.freeze({ size: 10.5, weight: "regular", lineHeight: 13, color: "text-faint", tabular: true });
+const SECTION = Object.freeze({ size: 10, weight: "medium", lineHeight: 13, tracking: 0.5, color: "text-faint" });
+const SECTION_META = Object.freeze({ size: 10, weight: "regular", lineHeight: 13, color: "text-faint" });
+const NAME = Object.freeze({ size: 12, weight: "medium", lineHeight: 15, color: "text-strong", truncate: true, shrink: true, minW: 0 });
+const PLAN = Object.freeze({ size: 10.5, weight: "regular", lineHeight: 13, color: "text-faint", truncate: true, shrink: true, minW: 0 });
 const SMALL = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-weak", truncate: true, shrink: true, minW: 0 });
 const SMALL_WRAP = Object.freeze({ size: 11, weight: "regular", lineHeight: 15, color: "text-weak", wrap: true });
 const BODY_WRAP = Object.freeze({ size: 12, weight: "regular", lineHeight: 16, color: "text-base", wrap: true });
 const MONO = Object.freeze({ size: 10.5, weight: "regular", lineHeight: 14, color: "text-base", mono: true, wrap: true });
 const METER_LABEL = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-muted", truncate: true, shrink: true, minW: 0 });
 const METER_PCT = Object.freeze({ size: 11, weight: "medium", lineHeight: 14, tabular: true });
-const METER_TIME = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-faint", tabular: true });
+const METER_TIME = Object.freeze({ size: 10.5, weight: "regular", lineHeight: 14, color: "text-faint", tabular: true });
 const MICRO = Object.freeze({ size: 11, weight: "medium", lineHeight: 14 });
 const CARD = Object.freeze({ w: "full", radius: 8, fill: "bg-base", border: "border-base", borderWidth: 0.5, clip: true, gap: 0 });
 const HAIRLINE = Object.freeze({ w: "full", h: 0.5, fill: "border-weak" });
-const RING = Object.freeze({ size: 13, strokeWidth: 1.7, track: "surface-4" });
-const METER_INDENT = 19;
+const RAIL_RING = Object.freeze({ size: 11, strokeWidth: 1.6, track: "surface-4" });
+const POP_RING = Object.freeze({ size: 13, strokeWidth: 1.7, track: "surface-4" });
+const INDENT = 17;
 const CONFIG_DIR = Object.freeze({ size: 10, lineHeight: 13, color: "text-faint", mono: true, truncate: true, selectable: true, shrink: true, minW: 0 });
-const PROVIDER_ICON = Object.freeze({ size: 12, color: "icon-weak" });
-const NARROW_MAX_W = 320;
-const WIDE_MIN_W = 580;
-const COLUMN_W = 320;
-const COLUMN_GAP = 10;
-const PANEL_PAD = 10;
+const SECTION_ICON = Object.freeze({ size: 11, color: "icon-weak" });
+const ROW_ICON = Object.freeze({ size: 12, color: "icon-weak" });
+const RAIL_W = 252;
+const RECENT_MAX = 3;
 
 function isObject(v) {
     return v !== null && typeof v === "object";
@@ -78,24 +77,16 @@ function ringColor(win, policy) {
     return "icon-base";
 }
 
-function ring(win, policy) {
+function ring(win, policy, style) {
     const pct = win ? Math.round(format.windowPercent(win)) : 0;
-    return ui.progressCircle({ ...RING, percentage: pct, progress: ringColor(win, policy) });
+    return ui.progressCircle({ ...(style || POP_RING), percentage: pct, progress: ringColor(win, policy) });
 }
 
 // A compact pressable text control in Rune's mode-button style.
 function micro(v, key, text, color, onPress, disabled, square) {
-    const props = {
-        key,
-        role: "button",
-        h: 18,
-        radius: 4,
-        align: "center",
-        hover: "surface-hover",
-        hoverTransition: 0.15,
-    };
+    const props = { key, role: "button", h: 17, radius: 4, align: "center", hover: "surface-hover", hoverTransition: 0.15 };
     if (square) {
-        props.w = 18;
+        props.w = 16;
         props.center = true;
     } else {
         props.px = 5;
@@ -108,35 +99,27 @@ function micro(v, key, text, color, onPress, disabled, square) {
     return ui.row(props, [ui.text(text, { ...MICRO, color })]);
 }
 
+function activeTag(key) {
+    return ui.row({ key, h: 17, px: 5, align: "center" }, [ui.text("Active", { ...MICRO, color: "status-success" })]);
+}
+
+function hairline() {
+    return ui.box(HAIRLINE);
+}
+
 function hairlined(nodes) {
     const out = [];
     nodes.forEach((n, i) => {
         if (i > 0) {
-            out.push(ui.box(HAIRLINE));
+            out.push(hairline());
         }
         out.push(n);
     });
     return out;
 }
 
-function card(key, rows) {
-    return ui.frame({ ...CARD, key }, hairlined(rows));
-}
-
-function providerLogo(provider) {
-    return ui.icon(format.providerIcon(provider), PROVIDER_ICON);
-}
-
-function section(key, title, trailing, body, provider) {
-    return ui.col({ key, w: "full", gap: 5 }, [
-        ui.row({ w: "full", h: 14, align: "center", gap: 5, px: 2 }, [
-            provider ? providerLogo(provider) : null,
-            ui.text(title.toUpperCase(), SECTION),
-            ui.spacer({ grow: 1 }),
-            trailing || null,
-        ]),
-        body,
-    ]);
+function providerLogo(provider, style) {
+    return ui.icon(format.providerIcon(provider), style || ROW_ICON);
 }
 
 function countdownText(win, nowMs) {
@@ -144,32 +127,7 @@ function countdownText(win, nowMs) {
     return cd === "Resetting..." ? "now" : cd;
 }
 
-// One single-line meter: label · bar · percentage · countdown.
-function meterRow(win, policy, nowMs) {
-    const frac = Math.max(0, Math.min(1, format.windowFraction(win)));
-    const cd = countdownText(win, nowMs);
-    return ui.row({ key: "win-" + win.id, w: "full", h: 14, gap: 6, align: "center", pl: METER_INDENT }, [
-        ui.row({ w: 34, align: "center" }, [ui.text(format.compactWindowName(win), METER_LABEL)]),
-        ui.row({ grow: 1, h: 4, radius: 2, fill: "surface-3", clip: true }, [
-            ui.box({ h: 4, grow: frac, radius: 2, fill: format.barColorForWindow(win, policy) }),
-            ui.spacer({ grow: 1 - frac }),
-        ]),
-        ui.row({ w: 30, justify: "end", align: "center" }, [
-            ui.text(format.formatPercent(format.windowPercent(win), false), { ...METER_PCT, color: format.percentColor(win, policy) }),
-        ]),
-        ui.row({ w: 42, justify: "end", align: "center" }, [cd ? ui.text(cd, METER_TIME) : null]),
-    ]);
-}
-
-function meters(windows, account, policy, nowMs) {
-    if (windows.length === 0) {
-        return [ui.row({ w: "full", h: 16, align: "center", pl: METER_INDENT }, [ui.text(account && account.error ? "No quota data" : "No usage reported yet", { ...SMALL, color: "text-faint" })])];
-    }
-    return windows.map((w) => meterRow(w, policy, nowMs));
-}
-
-// The config folder an account reads from, as a tiny muted mono line under its header.
-function configDirLine(account, state) {
+function configDirLine(account, state, indent) {
     if (!isObject(account) || !isObject(state) || state.showConfigDir === false) {
         return null;
     }
@@ -177,20 +135,63 @@ function configDirLine(account, state) {
     if (short.length === 0) {
         return null;
     }
-    return ui.row({ key: "cfg-" + String(account.id || account.slug || ""), w: "full", h: 13, align: "center", pl: METER_INDENT }, [ui.text(short, CONFIG_DIR)]);
+    return ui.row({ key: "cfg-" + String(account.id || account.slug || ""), w: "full", h: 13, align: "center", pl: indent }, [ui.text(short, CONFIG_DIR)]);
 }
 
 function errorLine(account) {
     if (!isObject(account) || !account.error) {
         return null;
     }
-    return ui.row({ w: "full", h: 16, align: "center", pl: METER_INDENT }, [ui.text(String(account.error), { ...SMALL, color: "status-danger" })]);
+    return ui.row({ w: "full", h: 15, align: "center", pl: INDENT }, [ui.text(String(account.error), { ...SMALL, color: "status-danger" })]);
 }
 
-// The compact header line of an account (or Antigravity group) block.
-function headLine(headline, policy, name, plan, trailing) {
-    return ui.row({ w: "full", h: 18, gap: 6, align: "center" }, [
-        ring(headline, policy),
+// ---------------------------------------------------------------------------------------------
+// Right rail.
+
+// The 3pt T3-style bar, with a thin tick at the even-use pace when the window has one.
+function paceBar(win, policy, nowMs) {
+    const frac = Math.max(0, Math.min(1, format.windowFraction(win)));
+    const pace = format.windowPaceFraction(win, nowMs);
+    const children = [
+        ui.row({ w: "full", h: 3, radius: 1.5, fill: "surface-3", clip: true }, [
+            ui.box({ h: 3, grow: frac, radius: 1.5, fill: format.barColorForWindow(win, policy) }),
+            ui.spacer({ grow: 1 - frac }),
+        ]),
+    ];
+    if (pace != null && pace > 0.02 && pace < 0.98) {
+        children.push(
+            ui.row({ key: "pace", pin: { left: 0, right: 0, top: 0, bottom: 0 }, align: "center" }, [
+                ui.spacer({ grow: pace }),
+                ui.box({ w: 1, h: 7, radius: 0.5, fill: "text-muted" }),
+                ui.spacer({ grow: 1 - pace }),
+            ])
+        );
+    }
+    return ui.box({ grow: 1, h: 8, align: "center", justify: "center" }, children);
+}
+
+function railMeter(win, policy, nowMs) {
+    const cd = countdownText(win, nowMs);
+    return ui.row({ key: "win-" + win.id, w: "full", h: 14, gap: 6, align: "center", pl: INDENT }, [
+        ui.row({ w: 32, align: "center" }, [ui.text(format.compactWindowName(win), METER_LABEL)]),
+        paceBar(win, policy, nowMs),
+        ui.row({ w: 28, justify: "end", align: "center" }, [
+            ui.text(format.formatPercent(format.windowPercent(win), false), { ...METER_PCT, color: format.percentColor(win, policy) }),
+        ]),
+        ui.row({ w: 38, justify: "end", align: "center" }, [cd ? ui.text(cd, METER_TIME) : null]),
+    ]);
+}
+
+function railMeters(windows, account, policy, nowMs) {
+    if (windows.length === 0) {
+        return [ui.row({ w: "full", h: 14, align: "center", pl: INDENT }, [ui.text(account && account.error ? "No quota data" : "No usage reported yet", { ...SMALL, color: "text-faint" })])];
+    }
+    return windows.map((w) => railMeter(w, policy, nowMs));
+}
+
+function railHead(win, policy, name, plan, trailing) {
+    return ui.row({ w: "full", h: 17, gap: 6, align: "center" }, [
+        ring(win, policy, RAIL_RING),
         ui.text(name, NAME),
         plan ? ui.text(plan, PLAN) : null,
         ui.spacer({ grow: 1 }),
@@ -198,62 +199,71 @@ function headLine(headline, policy, name, plan, trailing) {
     ]);
 }
 
-function block(key, children, active) {
-    const props = { key, w: "full", px: 9, py: 6, gap: 3 };
+function railAccount(key, children, active) {
+    const props = { key, w: "full", gap: 2 };
     if (active) {
+        props.px = 6;
+        props.py = 4;
+        props.mx = -6;
+        props.radius = 6;
         props.fill = "surface-1";
     }
     return ui.col(props, children);
 }
 
-function claudeRow(v, account, rank, count, order, policy, state, actions) {
-    const nowMs = nowOf(state);
-    const busy = isObject(state) && state.busy === true;
-    const slug = account.slug;
-    const controls = [];
-    if (account.pinned) {
-        controls.push(micro(v, "unpin-" + slug, "Pinned", "text-weak", call(actions, "unpin"), busy));
-    } else if (rank === 0) {
-        controls.push(ui.row({ key: "active-" + slug, h: 18, px: 5, align: "center" }, [ui.text("Active", { ...MICRO, color: "status-success" })]));
-    } else {
-        controls.push(micro(v, "promote-" + slug, "Use", "text-weak", call(actions, "promote", slug), busy));
-    }
-    if (count > 1) {
-        const up = format.moveSlug(order, slug, -1);
-        const down = format.moveSlug(order, slug, 1);
-        controls.push(micro(v, "up-" + slug, "↑", "text-weak", call(actions, "reorder", up), busy || up == null, true));
-        controls.push(micro(v, "down-" + slug, "↓", "text-weak", call(actions, "reorder", down), busy || down == null, true));
-    }
-    return block(
-        "claude-" + slug,
-        [
-            headLine(format.pickHeadlineWindow(account), policy, format.displayName(account), format.planLabel(account), controls),
-            configDirLine(account, state),
-            errorLine(account),
-            ...meters(format.visibleWindows(account), account, policy, nowMs),
-        ],
-        rank === 0
-    );
+function railSection(key, provider, title, trailing, rows) {
+    return ui.col({ key, w: "full", gap: 6 }, [
+        ui.row({ w: "full", h: 13, gap: 5, align: "center" }, [
+            provider ? providerLogo(provider, SECTION_ICON) : null,
+            ui.text(title.toUpperCase(), SECTION),
+            ui.spacer({ grow: 1 }),
+            trailing || null,
+        ]),
+        ...rows,
+    ]);
 }
 
-function anthropicSection(v, state, actions) {
+function railClaude(v, state, actions) {
     const snapshot = state.snapshot;
     const accounts = format.claudeAccountsInOrder(snapshot);
     if (accounts.length === 0) {
         return null;
     }
     const policy = format.policyOf(snapshot);
+    const nowMs = nowOf(state);
+    const busy = state.busy === true;
     const order = accounts.map((a) => a.slug);
-    return section(
-        "sec-anthropic",
-        "Claude",
-        ui.text(format.policyTag(policy), SECTION_META),
-        card("card-anthropic", accounts.map((a, i) => claudeRow(v, a, i, accounts.length, order, policy, state, actions))),
-        "anthropic"
-    );
+    const rows = accounts.map((a, rank) => {
+        const slug = a.slug;
+        const controls = [];
+        if (a.pinned) {
+            controls.push(micro(v, "unpin-" + slug, "Pinned", "text-weak", call(actions, "unpin"), busy));
+        } else if (rank === 0) {
+            controls.push(activeTag("active-" + slug));
+        } else {
+            controls.push(micro(v, "promote-" + slug, "Use", "text-weak", call(actions, "promote", slug), busy));
+        }
+        if (accounts.length > 1) {
+            const up = format.moveSlug(order, slug, -1);
+            const down = format.moveSlug(order, slug, 1);
+            controls.push(micro(v, "up-" + slug, "↑", "text-weak", call(actions, "reorder", up), busy || up == null, true));
+            controls.push(micro(v, "down-" + slug, "↓", "text-weak", call(actions, "reorder", down), busy || down == null, true));
+        }
+        return railAccount(
+            "claude-" + slug,
+            [
+                railHead(format.pickHeadlineWindow(a), policy, format.displayName(a), format.planLabel(a), controls),
+                configDirLine(a, state, INDENT),
+                errorLine(a),
+                ...railMeters(format.visibleWindows(a), a, policy, nowMs),
+            ],
+            rank === 0
+        );
+    });
+    return railSection("sec-anthropic", "anthropic", "Claude", ui.text(format.policyTag(policy), SECTION_META), rows);
 }
 
-function openaiSection(state) {
+function railOpenai(state) {
     const accounts = format.accountsFor(state.snapshot, "openai");
     if (accounts.length === 0) {
         return null;
@@ -267,27 +277,18 @@ function openaiSection(state) {
             credits += n;
         }
     }
-    const trailing = credits > 0 ? ui.text(credits + (credits === 1 ? " reset credit" : " reset credits"), { ...SECTION_META, color: "text-muted" }) : null;
-    return section(
-        "sec-openai",
-        "OpenAI",
-        trailing,
-        card(
-            "card-openai",
-            accounts.map((a) =>
-                block("acct-" + a.id, [
-                    headLine(format.pickHeadlineWindow(a), policy, format.displayName(a), format.planLabel(a), null),
-                    configDirLine(a, state),
-                    errorLine(a),
-                    ...meters(format.visibleWindows(a), a, policy, nowMs),
-                ])
-            )
-        ),
-        "openai"
+    const rows = accounts.map((a) =>
+        railAccount("acct-" + a.id, [
+            railHead(format.pickHeadlineWindow(a), policy, format.displayName(a), format.planLabel(a), null),
+            configDirLine(a, state, INDENT),
+            errorLine(a),
+            ...railMeters(format.visibleWindows(a), a, policy, nowMs),
+        ])
     );
+    return railSection("sec-openai", "openai", "OpenAI", credits > 0 ? ui.text(credits + " cr", SECTION_META) : null, rows);
 }
 
-function antigravitySection(state) {
+function railAntigravity(state) {
     const accounts = format.accountsFor(state.snapshot, "antigravity");
     if (accounts.length === 0) {
         return null;
@@ -299,49 +300,53 @@ function antigravitySection(state) {
     for (const a of accounts) {
         const groups = format.groupWindows(a);
         const prefix = multi ? format.accountName(a) + " · " : "";
+        const cfg = configDirLine(a, state, 0);
+        if (cfg) {
+            rows.push(cfg);
+        }
         if (groups.length === 0) {
-            rows.push(block("acct-" + a.id, [headLine(null, policy, format.displayName(a), format.planLabel(a), null), configDirLine(a, state), errorLine(a), ...meters([], a, policy, nowMs)]));
+            rows.push(railAccount("acct-" + a.id, [railHead(null, policy, format.displayName(a), format.planLabel(a), null), errorLine(a), ...railMeters([], a, policy, nowMs)]));
             continue;
         }
         groups.forEach((g, i) => {
             const pseudo = { windows: g.windows };
             rows.push(
-                block("group-" + a.id + "-" + g.name, [
-                    headLine(format.pickHeadlineWindow(pseudo), policy, prefix + format.groupDisplayName(g.name), i === 0 ? format.planLabel(a) : "", null),
-                    i === 0 ? configDirLine(a, state) : null,
+                railAccount("group-" + a.id + "-" + g.name, [
+                    railHead(format.pickPeakWindow(pseudo), policy, prefix + format.groupDisplayName(g.name), i === 0 ? format.planLabel(a) : "", null),
                     i === 0 ? errorLine(a) : null,
-                    ...meters(format.visibleWindows(pseudo), a, policy, nowMs),
+                    ...railMeters(format.visibleWindows(pseudo), a, policy, nowMs),
                 ])
             );
         });
     }
-    return section("sec-antigravity", "Antigravity", null, card("card-antigravity", rows), "antigravity");
+    return railSection("sec-antigravity", "antigravity", "Antigravity", null, rows);
 }
 
-function eventsSection(state) {
-    const events = isObject(state.snapshot) && Array.isArray(state.snapshot.recentEvents) ? state.snapshot.recentEvents.filter(isObject).slice(0, 4) : [];
+function railRecent(state) {
+    const events = isObject(state.snapshot) && Array.isArray(state.snapshot.recentEvents) ? state.snapshot.recentEvents.filter(isObject).slice(0, RECENT_MAX) : [];
     if (events.length === 0) {
         return null;
     }
     const nowMs = nowOf(state);
-    return section(
+    return railSection(
         "sec-events",
+        null,
         "Recent",
         null,
-        ui.frame({ ...CARD, key: "card-events", px: 9, py: 5, gap: 2 }, events.map((e, i) =>
-            ui.row({ key: "evt-" + (e.id || i), w: "full", h: 16, gap: 4, align: "center" }, [
+        events.map((e, i) =>
+            ui.row({ key: "evt-" + (e.id || i), w: "full", h: 15, gap: 4, align: "center" }, [
                 dot(format.eventColor(e.kind), 5),
                 ui.text(String(e.summary || format.EVENT_LABELS[e.kind] || e.kind), { ...SMALL, grow: 1 }),
-                ui.text(format.formatRelativeTime(e.timestamp, nowMs), { ...SECTION_META, tabular: true }),
+                ui.text(format.formatShortAge(e.timestamp, nowMs), RAIL_STAMP),
             ])
-        ))
+        )
     );
 }
 
 function unreachableNotice(v, state, actions) {
     const detail = isObject(state) && typeof state.error === "string" && state.error.length > 0 ? state.error : "The provider-manager server plugin did not answer.";
     return ui.frame({ ...CARD, key: "unreachable", px: 10, py: 8, gap: 6 }, [
-        ui.row({ w: "full", h: 18, gap: 4, align: "center" }, [dot("status-warning", 6), ui.text("Server plugin not loaded", { ...NAME, size: 12 })]),
+        ui.row({ w: "full", h: 18, gap: 4, align: "center" }, [dot("status-warning", 6), ui.text("Server plugin not loaded", NAME)]),
         ui.text(detail, SMALL_WRAP),
         ui.text("Add it to \"plugins\" in ~/.config/opencode/opencode.json. OpenCode reloads plugins automatically, or run /reload.", { ...SMALL_WRAP, color: "text-base" }),
         ui.frame({ w: "full", px: 8, py: 5, radius: 5, fill: "surface-2" }, [ui.text('"plugins": ["opencode-provider-manager"]', MONO)]),
@@ -352,12 +357,20 @@ function unreachableNotice(v, state, actions) {
     ]);
 }
 
-function header(v, state, actions) {
+// The body shared by the rail and the popover when there is no snapshot yet.
+function placeholder(v, s, actions) {
+    if (s.loading === true && !s.error) {
+        return ui.row({ key: "loading", w: "full", minH: 64, center: true }, [ui.loader({})]);
+    }
+    return unreachableNotice(v, s, actions);
+}
+
+function railHeader(v, state, actions) {
     const snapshot = state.snapshot;
-    const checked = isObject(snapshot) ? format.formatRelativeTime(state.lastCheckedAt || snapshot.updatedAt, nowOf(state)) : "";
-    return ui.row({ key: "header", w: "full", h: 24, gap: 6, align: "center" }, [
-        ui.text("Subscriptions", TITLE),
-        checked ? ui.text(checked, STAMP) : null,
+    const stamp = isObject(snapshot) ? format.formatShortAge(state.lastCheckedAt || snapshot.updatedAt, nowOf(state)) : "";
+    return ui.row({ key: "rail-header", w: "full", h: 28, px: 10, gap: 5, align: "center" }, [
+        ui.text("Subscriptions", RAIL_TITLE),
+        stamp ? ui.text(stamp, RAIL_STAMP) : null,
         ui.spacer({ grow: 1 }),
         ui.iconButton({
             key: "refresh",
@@ -376,98 +389,85 @@ function header(v, state, actions) {
             size: "small",
             onPress: handler(v, call(actions, "openSettings")),
         }),
+        micro(v, "rail-close", "×", "text-weak", call(actions, "closeRail"), false, true),
     ]);
 }
 
-// Two columns once the pane is wide enough, sized so neither ever stretches past COLUMN_W.
-function panelLayout(state) {
-    const width = isObject(state) && typeof state.width === "number" && isFinite(state.width) ? state.width : 0;
-    if (width < WIDE_MIN_W) {
-        return { wide: false, colW: NARROW_MAX_W };
-    }
-    return { wide: true, colW: Math.min(COLUMN_W, Math.floor((width - PANEL_PAD * 2 - COLUMN_GAP) / 2)) };
-}
+view.RAIL_W = RAIL_W;
 
-view.renderPanel = function (v, state, actions) {
+view.renderRightRail = function (v, state, actions) {
     const s = isObject(state) ? state : {};
-    const layout = panelLayout(s);
-    const wide = layout.wide;
-    const colW = layout.colW;
-    const children = [header(v, s, actions)];
+    const body = [];
     if (!isObject(s.snapshot)) {
-        if (s.loading === true && !s.error) {
-            children.push(ui.row({ key: "loading", w: "full", minH: 80, center: true }, [ui.loader({})]));
-        } else {
-            children.push(unreachableNotice(v, s, actions));
-        }
+        body.push(placeholder(v, s, actions));
     } else {
         if (s.error) {
-            children.push(ui.row({ key: "stale", w: "full", h: 16, gap: 4, align: "center" }, [dot("status-warning", 5), ui.text("Showing last snapshot — " + s.error, SMALL)]));
+            body.push(ui.row({ key: "stale", w: "full", h: 15, gap: 4, align: "center" }, [dot("status-warning", 5), ui.text("Last snapshot — " + s.error, SMALL)]));
         }
-        const left = [anthropicSection(v, s, actions)].filter(Boolean);
-        const right = [openaiSection(s), antigravitySection(s), eventsSection(s)].filter(Boolean);
-        if (left.length + right.length === 0) {
-            children.push(ui.frame({ ...CARD, key: "empty", px: 10, py: 8 }, [ui.text("No subscription accounts detected yet.", BODY_WRAP)]));
-        } else if (wide && left.length > 0 && right.length > 0) {
-            children.push(
-                ui.row({ key: "pm-columns", w: "full", gap: COLUMN_GAP, align: "start" }, [
-                    ui.col({ key: "pm-col-left", w: colW, gap: 10 }, left),
-                    ui.col({ key: "pm-col-right", w: colW, gap: 10 }, right),
-                ])
-            );
+        const sections = [railClaude(v, s, actions), railOpenai(s), railAntigravity(s), railRecent(s)].filter(Boolean);
+        if (sections.length === 0) {
+            body.push(ui.text("No subscription accounts detected yet.", { ...BODY_WRAP, key: "empty" }));
         } else {
-            children.push(...left, ...right);
+            body.push(...hairlined(sections));
         }
     }
-    return ui.col({ key: "pm-panel", w: "full", px: PANEL_PAD, py: PANEL_PAD, scrollY: true }, [
-        ui.col({ key: "pm-body", w: "full", maxW: wide ? colW * 2 + COLUMN_GAP : NARROW_MAX_W, gap: 10 }, children),
+    return ui.col({ key: "pm-rail-wrap", w: RAIL_W, h: "full", pt: 8, pb: 8, pr: 8, pl: 4 }, [
+        ui.frame({ key: "pm-rail", w: "full", h: "full", radius: 10, fill: "bg-weak", border: "border-base", borderWidth: 0.5, clip: true }, [
+            railHeader(v, s, actions),
+            hairline(),
+            ui.col({ key: "pm-rail-body", scrollY: true, w: "full", grow: 1, px: 10, py: 8, gap: 10 }, body),
+        ]),
     ]);
 };
 
-const MENU_ROW = Object.freeze({ w: "full", h: 26, px: 6, gap: 6, radius: 5, align: "center", hover: "surface-hover", hoverTransition: 0.15 });
-const MENU_INFO_ROW = Object.freeze({ w: "full", h: 24, px: 6, gap: 6, radius: 5, align: "center" });
-const MENU_SECTION = Object.freeze({ ...SECTION, size: 10 });
+// ---------------------------------------------------------------------------------------------
+// Quick popover.
 
-function menuSection(title, provider) {
-    return ui.row({ w: "full", h: 16, px: 6, gap: 5, align: "center" }, [provider ? providerLogo(provider) : null, ui.text(title.toUpperCase(), MENU_SECTION)]);
+const POP_ROW = Object.freeze({ w: "full", h: 26, px: 6, gap: 6, radius: 5, align: "center", hover: "surface-hover", hoverTransition: 0.15 });
+const POP_INFO_ROW = Object.freeze({ w: "full", h: 24, px: 6, gap: 6, radius: 5, align: "center" });
+
+function popSection(title, provider) {
+    return ui.row({ w: "full", h: 16, px: 6, gap: 5, align: "center" }, [provider ? providerLogo(provider) : null, ui.text(title.toUpperCase(), SECTION)]);
 }
 
-function menuUsage(win, nowMs, policy) {
+// `pct countdown`, with a faint window tag (`5h`, `7d`) when `tagged`.
+function popUsage(win, nowMs, policy, tagged) {
     if (!win) {
         return [ui.text("—", METER_TIME)];
     }
     const cd = countdownText(win, nowMs);
     return [
+        tagged ? ui.text(format.compactWindowName(win), METER_TIME) : null,
         ui.text(format.formatPercent(format.windowPercent(win), false), { ...METER_PCT, color: format.percentColor(win, policy) }),
         ui.row({ w: 44, justify: "end", align: "center" }, [cd ? ui.text(cd, METER_TIME) : null]),
     ];
 }
 
-view.renderComposerMenu = function (v, state, actions) {
+view.renderPopover = function (v, state, actions) {
     const s = isObject(state) ? state : {};
     const nowMs = nowOf(s);
     const busy = s.busy === true;
     const children = [];
     if (!isObject(s.snapshot)) {
-        children.push(ui.row({ w: "full", h: 26, px: 6, align: "center" }, [ui.text(s.error ? "Provider Manager unavailable" : "Loading subscriptions…", SMALL)]));
+        children.push(placeholder(v, s, actions));
     } else {
         const policy = format.policyOf(s.snapshot);
         const claude = format.claudeAccountsInOrder(s.snapshot);
         if (claude.length > 0) {
-            children.push(menuSection("Claude", "anthropic"));
+            children.push(popSection("Claude", "anthropic"));
             claude.forEach((a, i) => {
                 let trailing;
                 if (a.pinned) {
-                    trailing = micro(v, "menu-unpin-" + a.slug, "Pinned", "text-weak", call(actions, "unpin"), busy);
+                    trailing = micro(v, "pop-unpin-" + a.slug, "Pinned", "text-weak", call(actions, "unpin"), busy);
                 } else if (i === 0) {
-                    trailing = ui.text("Active", { ...MICRO, color: "status-success" });
+                    trailing = activeTag("pop-active-" + a.slug);
                 } else {
-                    trailing = micro(v, "menu-promote-" + a.slug, "Use", "text-weak", call(actions, "promote", a.slug), busy);
+                    trailing = micro(v, "pop-promote-" + a.slug, "Use", "text-weak", call(actions, "promote", a.slug), busy);
                 }
                 children.push(
-                    ui.row({ ...MENU_ROW, key: "menu-claude-" + a.slug }, [
+                    ui.row({ ...POP_ROW, key: "pop-claude-" + a.slug }, [
                         ring(format.pickHeadlineWindow(a), policy),
-                        ui.text(format.displayName(a), { ...NAME, size: 12, shrink: false }),
+                        ui.text(format.displayName(a), { ...NAME, shrink: false }),
                         ui.text(format.windowSummary(a) || (a.error ? "unavailable" : ""), { ...PLAN, grow: 1 }),
                         trailing,
                     ])
@@ -477,36 +477,43 @@ view.renderComposerMenu = function (v, state, actions) {
         const others = [];
         for (const a of format.accountsFor(s.snapshot, "openai")) {
             const w = format.pickHeadlineWindow(a);
-            others.push(ui.row({ ...MENU_INFO_ROW, key: "menu-" + a.id }, [ring(w, policy), providerLogo("openai"), ui.text(format.displayName(a), { ...NAME, size: 12 }), ui.spacer({ grow: 1 }), ...menuUsage(w, nowMs, policy)]));
+            others.push(ui.row({ ...POP_INFO_ROW, key: "pop-" + a.id }, [ring(w, policy), providerLogo("openai"), ui.text(format.displayName(a), NAME), ui.spacer({ grow: 1 }), ...popUsage(w, nowMs, policy, false)]));
         }
         for (const a of format.accountsFor(s.snapshot, "antigravity")) {
             const groups = format.groupWindows(a);
             if (groups.length === 0) {
-                others.push(ui.row({ ...MENU_INFO_ROW, key: "menu-" + a.id }, [ring(null, policy), providerLogo("antigravity"), ui.text(format.displayName(a), { ...NAME, size: 12 }), ui.spacer({ grow: 1 }), ...menuUsage(null, nowMs, policy)]));
+                others.push(ui.row({ ...POP_INFO_ROW, key: "pop-" + a.id }, [ring(null, policy), providerLogo("antigravity"), ui.text(format.displayName(a), NAME), ui.spacer({ grow: 1 }), ...popUsage(null, nowMs, policy, false)]));
                 continue;
             }
             for (const g of groups) {
-                const w = format.pickHeadlineWindow({ windows: g.windows });
-                others.push(ui.row({ ...MENU_INFO_ROW, key: "menu-" + a.id + "-" + g.name }, [ring(w, policy), providerLogo("antigravity"), ui.text(format.groupDisplayName(g.name), { ...NAME, size: 12 }), ui.spacer({ grow: 1 }), ...menuUsage(w, nowMs, policy)]));
+                const w = format.pickPeakWindow({ windows: g.windows });
+                others.push(ui.row({ ...POP_INFO_ROW, key: "pop-" + a.id + "-" + g.name }, [ring(w, policy), providerLogo("antigravity"), ui.text(format.groupDisplayName(g.name), NAME), ui.spacer({ grow: 1 }), ...popUsage(w, nowMs, policy, true)]));
             }
         }
         if (others.length > 0) {
             if (children.length > 0) {
-                children.push(ui.box(HAIRLINE));
+                children.push(hairline());
             }
             children.push(...others);
         }
+        if (children.length === 0) {
+            children.push(ui.row({ w: "full", h: 26, px: 6, align: "center" }, [ui.text("No subscription accounts detected yet.", SMALL)]));
+        }
     }
-    children.push(ui.box(HAIRLINE));
+    children.push(hairline());
     children.push(
-        ui.row({ key: "menu-actions", w: "full", gap: 4, align: "center" }, [
-            ui.button({ key: "menu-refresh", text: "Refresh", variant: "ghost", size: "small", loading: s.loading === true, onPress: handler(v, call(actions, "refresh")) }),
+        ui.row({ key: "pop-actions", w: "full", gap: 4, align: "center" }, [
+            ui.button({ key: "pop-refresh", text: "Refresh", variant: "ghost", size: "small", loading: s.loading === true, onPress: handler(v, call(actions, "refresh")) }),
             ui.spacer({ grow: 1 }),
-            ui.button({ key: "menu-open", text: "Open panel", variant: "neutral", size: "small", onPress: handler(v, call(actions, "openPanel")) }),
+            ui.button({ key: "pop-rail", text: s.railVisible === true ? "Hide rail" : "Show rail", variant: "neutral", size: "small", onPress: handler(v, call(actions, "toggleRail")) }),
+            ui.iconButton({ key: "pop-settings", icon: "outline-sliders", label: "Provider Manager settings", variant: "ghost", size: "small", onPress: handler(v, call(actions, "openSettings")) }),
         ])
     );
-    return ui.col({ key: "pm-menu", w: 268, gap: 4, pad: 6 }, children);
+    return ui.col({ key: "pm-popover", w: "full", gap: 4, pad: 6 }, children);
 };
+
+// ---------------------------------------------------------------------------------------------
+// Settings.
 
 function choiceRow(v, options, current, onPick, disabled, keyPrefix) {
     return ui.row({ gap: 4, align: "center" }, options.map((o) =>
@@ -520,6 +527,10 @@ function choiceRow(v, options, current, onPick, disabled, keyPrefix) {
             onPress: handler(v, () => onPick(o.value)),
         })
     ));
+}
+
+function visibilitySwitch(v, checked, actions, name) {
+    return ui.switch({ checked: checked !== false, onChange: handler(v, (e) => call(actions, name, !!(e && e.checked))()) });
 }
 
 view.renderSettingsPage = function (v, state, actions) {
@@ -585,16 +596,16 @@ view.renderSettingsPage = function (v, state, actions) {
     lists.push(
         ui.settingsList({ key: "visibility", title: "Rune UI visibility" }, [
             ui.settingsRow(
-                { id: "show-titlebar", title: "Titlebar status", description: "Show the active account and usage in the titlebar" },
-                ui.switch({ checked: s.showTitlebar !== false, onChange: handler(v, (e) => call(actions, "setShowTitlebar", !!(e && e.checked))()) })
+                { id: "show-right-rail", title: "Right rail (auto on wide)", description: "Open the Subscriptions rail beside the chat when the window is wide" },
+                visibilitySwitch(v, s.showRightRail, actions, "setShowRightRail")
             ),
             ui.settingsRow(
-                { id: "show-composer-pill", title: "Composer pill", description: "Show the active subscription above the composer" },
-                ui.switch({ checked: s.showComposerPill !== false, onChange: handler(v, (e) => call(actions, "setShowComposerPill", !!(e && e.checked))()) })
+                { id: "show-titlebar", title: "Bottom-left provider circles", description: "One circle per provider in the sidebar footer; click one for the quick popover" },
+                visibilitySwitch(v, s.showTitlebar, actions, "setShowTitlebar")
             ),
             ui.settingsRow(
-                { id: "show-config-dir", title: "Show config paths", description: "Show each account's config folder under its name in the panel" },
-                ui.switch({ checked: s.showConfigDir !== false, onChange: handler(v, (e) => call(actions, "setShowConfigDir", !!(e && e.checked))()) })
+                { id: "show-config-dir", title: "Show config paths", description: "Show each account's config folder under its name in the rail" },
+                visibilitySwitch(v, s.showConfigDir, actions, "setShowConfigDir")
             ),
         ])
     );

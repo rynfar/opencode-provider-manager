@@ -654,4 +654,116 @@ format.eventColor = function (kind) {
     return "icon-weak";
 };
 
+// How far through its window a window is (0..1), from `resetsAt` and `windowDurationMins`; the
+// even-use pace a meter's tick marks. `null` when either is missing or the reset is out of range.
+format.windowPaceFraction = function (win, nowMs) {
+    if (!isObject(win)) {
+        return null;
+    }
+    const at = parseTime(win.resetsAt);
+    const mins = num(win.windowDurationMins, 0);
+    if (at == null || mins <= 0) {
+        return null;
+    }
+    const span = mins * 60000;
+    const left = at - num(nowMs, Date.now());
+    if (left < 0 || left > span) {
+        return null;
+    }
+    return Math.max(0, Math.min(1, 1 - left / span));
+};
+
+// The highest-pressure window: the most used exhausted window first, else the most used one.
+format.pickPeakWindow = function (account) {
+    const wins = windowsOf(account);
+    if (wins.length === 0) {
+        return null;
+    }
+    const exhausted = wins.filter((w) => w.exhausted === true);
+    const pool = exhausted.length > 0 ? exhausted : wins;
+    let best = pool[0];
+    for (const w of pool) {
+        if (format.windowPercent(w) > format.windowPercent(best)) {
+            best = w;
+        }
+    }
+    return best;
+};
+
+function pctText(win) {
+    return win ? format.formatPercent(format.windowPercent(win), false) : "—";
+}
+
+// One provider's bottom-left circle: `{ label, title, icon }`, or null when it has no accounts.
+// Claude follows the active account, OpenAI its first account, Antigravity its peak window.
+format.summarizeProviderCircle = function (snapshot, provider) {
+    if (!isObject(snapshot)) {
+        return null;
+    }
+    if (provider === "anthropic") {
+        const a = format.activeClaudeAccount(snapshot);
+        if (a == null) {
+            return null;
+        }
+        const name = format.accountName(a);
+        const summary = format.windowSummary(a);
+        return {
+            label: name + " " + pctText(format.pickHeadlineWindow(a)),
+            title: "Claude · " + name + (summary ? " · " + summary : ""),
+            icon: "claude",
+        };
+    }
+    if (provider === "openai") {
+        const a = format.accountsFor(snapshot, "openai")[0];
+        if (!a) {
+            return null;
+        }
+        const name = format.displayName(a);
+        const summary = format.windowSummary(a);
+        return {
+            label: name + " " + pctText(format.pickHeadlineWindow(a)),
+            title: "OpenAI · " + name + (summary ? " · " + summary : ""),
+            icon: "openai",
+        };
+    }
+    if (provider === "antigravity") {
+        const accounts = format.accountsFor(snapshot, "antigravity");
+        if (accounts.length === 0) {
+            return null;
+        }
+        let all = [];
+        for (const a of accounts) {
+            all = all.concat(windowsOf(a));
+        }
+        const peak = format.pickPeakWindow({ windows: all });
+        const detail = peak
+            ? (typeof peak.group === "string" && peak.group.length > 0 ? format.groupDisplayName(peak.group) + " " : "") +
+              format.compactWindowName(peak) +
+              " " +
+              pctText(peak)
+            : "no quota data";
+        return { label: "AGY " + pctText(peak), title: "Antigravity · " + detail, icon: "antigravity" };
+    }
+    return null;
+};
+
+// A terse age for the rail header: `"now"`, `"2m"`, `"3h"`, `"1d"`, `""` when unknown.
+format.formatShortAge = function (iso, nowMs) {
+    const t = parseTime(iso);
+    if (t == null) {
+        return "";
+    }
+    const minutes = Math.floor((num(nowMs, Date.now()) - t) / 60000);
+    if (minutes < 1) {
+        return "now";
+    }
+    if (minutes < 60) {
+        return minutes + "m";
+    }
+    if (minutes < 1440) {
+        return Math.floor(minutes / 60) + "h";
+    }
+    return Math.floor(minutes / 1440) + "d";
+};
+
 module.exports = format;
