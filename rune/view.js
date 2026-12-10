@@ -6,21 +6,24 @@ const format = require("./format.js");
 const view = {};
 
 // Shared frozen styles.
-const TITLE = Object.freeze({ size: 15, weight: "semibold", lineHeight: 20, color: "text-strong" });
-const SECTION = Object.freeze({ size: 11, weight: "semibold", lineHeight: 14, tracking: 0.4, color: "text-weak" });
-const NAME = Object.freeze({ size: 13, weight: "medium", lineHeight: 18, color: "text-strong", truncate: true, shrink: true, minW: 0 });
-const BODY = Object.freeze({ size: 12, weight: "regular", lineHeight: 16, color: "text-base", truncate: true, shrink: true, minW: 0 });
-const BODY_WRAP = Object.freeze({ size: 12, weight: "regular", lineHeight: 17, color: "text-base", wrap: true });
-const MUTED = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-muted", truncate: true, shrink: true, minW: 0 });
-const NUM = Object.freeze({ size: 12, weight: "medium", lineHeight: 16, color: "text-strong", tabular: true });
-const RANK = Object.freeze({ size: 11, weight: "semibold", lineHeight: 14, color: "text-weak", tabular: true });
-const MONO = Object.freeze({ size: 11, weight: "regular", lineHeight: 15, color: "text-base", mono: true, wrap: true });
-const CARD = Object.freeze({ w: "full", py: 12, px: 12, gap: 10, radius: 8, fill: "bg-base", border: "border-base", borderWidth: 0.5 });
-const CARD_ACTIVE = Object.freeze({ w: "full", py: 12, px: 12, gap: 10, radius: 8, fill: "surface-1", border: "border-strong", borderWidth: 0.5 });
-const TRACK = Object.freeze({ w: "full", h: 6, radius: 3, fill: "surface-3", clip: true });
-const DIVIDER = Object.freeze({ w: "full", h: 0.5, fill: "border-base" });
-const ROW_CENTER = Object.freeze({ w: "full", gap: 6, align: "center" });
-const DOT_BOX = Object.freeze({ w: 8, h: 14, center: true });
+const TITLE = Object.freeze({ size: 13, weight: "semibold", lineHeight: 16, tracking: -0.04, color: "text-strong" });
+const STAMP = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-faint", tabular: true });
+const SECTION = Object.freeze({ size: 10.5, weight: "medium", lineHeight: 14, tracking: 0.5, color: "text-faint" });
+const SECTION_META = Object.freeze({ size: 10.5, weight: "regular", lineHeight: 14, color: "text-faint" });
+const NAME = Object.freeze({ size: 12.5, weight: "medium", lineHeight: 16, color: "text-strong", truncate: true, shrink: true, minW: 0 });
+const PLAN = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-faint", truncate: true, shrink: true, minW: 0 });
+const SMALL = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-weak", truncate: true, shrink: true, minW: 0 });
+const SMALL_WRAP = Object.freeze({ size: 11, weight: "regular", lineHeight: 15, color: "text-weak", wrap: true });
+const BODY_WRAP = Object.freeze({ size: 12, weight: "regular", lineHeight: 16, color: "text-base", wrap: true });
+const MONO = Object.freeze({ size: 10.5, weight: "regular", lineHeight: 14, color: "text-base", mono: true, wrap: true });
+const METER_LABEL = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-muted", truncate: true, shrink: true, minW: 0 });
+const METER_PCT = Object.freeze({ size: 11, weight: "medium", lineHeight: 14, tabular: true });
+const METER_TIME = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, color: "text-faint", tabular: true });
+const MICRO = Object.freeze({ size: 11, weight: "medium", lineHeight: 14 });
+const CARD = Object.freeze({ w: "full", radius: 8, fill: "bg-base", border: "border-base", borderWidth: 0.5, clip: true, gap: 0 });
+const HAIRLINE = Object.freeze({ w: "full", h: 0.5, fill: "border-weak" });
+const RING = Object.freeze({ size: 13, strokeWidth: 1.7, track: "surface-4" });
+const METER_INDENT = 19;
 
 function isObject(v) {
     return v !== null && typeof v === "object";
@@ -50,122 +53,162 @@ function nowOf(state) {
     return isObject(state) && typeof state.nowMs === "number" ? state.nowMs : Date.now();
 }
 
-function dot(color) {
-    return ui.box(DOT_BOX, [ui.box({ w: 6, h: 6, radius: 3, fill: color })]);
+function dot(color, size) {
+    const d = size || 5;
+    return ui.box({ w: 8, h: 14, center: true }, [ui.box({ w: d, h: d, radius: d / 2, fill: color })]);
 }
 
-function track(win, policy) {
-    const frac = Math.max(0, Math.min(1, format.windowFraction(win)));
-    return ui.row(TRACK, [ui.box({ h: 6, grow: frac, fill: format.barColorForWindow(win, policy) }), ui.spacer({ grow: 1 - frac })]);
+function ringColor(win, policy) {
+    if (!win) {
+        return "icon-weaker";
+    }
+    if (win.exhausted === true) {
+        return "status-danger";
+    }
+    if (format.windowPercent(win) >= policy.warningThresholdPercent) {
+        return "status-warning";
+    }
+    return "icon-base";
 }
 
-function sectionHeader(title, trailing) {
-    return ui.row({ w: "full", align: "center", gap: 6, pt: 4 }, [
-        ui.text(title.toUpperCase(), SECTION),
-        ui.spacer({ grow: 1 }),
-        trailing || null,
-    ]);
+function ring(win, policy) {
+    const pct = win ? Math.round(format.windowPercent(win)) : 0;
+    return ui.progressCircle({ ...RING, percentage: pct, progress: ringColor(win, policy) });
 }
 
-// One quota window: label, used %, countdown and a track bar.
-function windowRow(win, policy, nowMs) {
-    const countdown = format.formatCountdown(win.resetsAt, nowMs);
-    const resetText = countdown === "" ? "" : countdown === "Resetting..." ? countdown : "resets in " + countdown;
-    const pctColor = win.exhausted ? "status-danger" : format.windowPercent(win) >= policy.warningThresholdPercent ? "status-warning" : "text-strong";
-    return ui.col({ key: "win-" + win.id, w: "full", gap: 4 }, [
-        ui.row(ROW_CENTER, [
-            ui.text(win.label || format.shortWindowLabel(win), BODY),
+// A compact pressable text control in Rune's mode-button style.
+function micro(v, key, text, color, onPress, disabled, square) {
+    const props = {
+        key,
+        role: "button",
+        h: 18,
+        radius: 4,
+        align: "center",
+        hover: "surface-hover",
+        hoverTransition: 0.15,
+    };
+    if (square) {
+        props.w = 18;
+        props.center = true;
+    } else {
+        props.px = 5;
+    }
+    if (disabled) {
+        props.opacity = 0.25;
+    } else {
+        props.onPress = handler(v, onPress);
+    }
+    return ui.row(props, [ui.text(text, { ...MICRO, color })]);
+}
+
+function hairlined(nodes) {
+    const out = [];
+    nodes.forEach((n, i) => {
+        if (i > 0) {
+            out.push(ui.box(HAIRLINE));
+        }
+        out.push(n);
+    });
+    return out;
+}
+
+function card(key, rows) {
+    return ui.frame({ ...CARD, key }, hairlined(rows));
+}
+
+function section(key, title, trailing, body) {
+    return ui.col({ key, w: "full", gap: 5 }, [
+        ui.row({ w: "full", h: 14, align: "center", gap: 6, px: 2 }, [
+            ui.text(title.toUpperCase(), SECTION),
             ui.spacer({ grow: 1 }),
-            resetText ? ui.text(resetText, { size: 11, lineHeight: 14, color: "text-muted", tabular: true }) : null,
-            ui.text(format.formatPercent(format.windowPercent(win), typeof win.usedPercentPrecise === "number"), { ...NUM, color: pctColor }),
+            trailing || null,
         ]),
-        track(win, policy),
+        body,
     ]);
+}
+
+function countdownText(win, nowMs) {
+    const cd = format.formatCountdown(win.resetsAt, nowMs);
+    return cd === "Resetting..." ? "now" : cd;
+}
+
+// One single-line meter: label · bar · percentage · countdown.
+function meterRow(win, policy, nowMs) {
+    const frac = Math.max(0, Math.min(1, format.windowFraction(win)));
+    const cd = countdownText(win, nowMs);
+    return ui.row({ key: "win-" + win.id, w: "full", h: 16, gap: 8, align: "center", pl: METER_INDENT }, [
+        ui.row({ w: 36, align: "center" }, [ui.text(format.compactWindowName(win), METER_LABEL)]),
+        ui.row({ grow: 1, h: 4, radius: 2, fill: "surface-3", clip: true }, [
+            ui.box({ h: 4, grow: frac, radius: 2, fill: format.barColorForWindow(win, policy) }),
+            ui.spacer({ grow: 1 - frac }),
+        ]),
+        ui.row({ w: 32, justify: "end", align: "center" }, [
+            ui.text(format.formatPercent(format.windowPercent(win), false), { ...METER_PCT, color: format.percentColor(win, policy) }),
+        ]),
+        ui.row({ w: 44, justify: "end", align: "center" }, [cd ? ui.text(cd, METER_TIME) : null]),
+    ]);
+}
+
+function meters(windows, account, policy, nowMs) {
+    if (windows.length === 0) {
+        return [ui.row({ w: "full", h: 16, align: "center", pl: METER_INDENT }, [ui.text(account && account.error ? "No quota data" : "No usage reported yet", { ...SMALL, color: "text-faint" })])];
+    }
+    return windows.map((w) => meterRow(w, policy, nowMs));
 }
 
 function errorLine(account) {
-    if (!account.error) {
+    if (!isObject(account) || !account.error) {
         return null;
     }
-    return ui.row(ROW_CENTER, [dot("status-danger"), ui.text(String(account.error), { ...MUTED, color: "status-danger" })]);
+    return ui.row({ w: "full", h: 16, align: "center", pl: METER_INDENT }, [ui.text(String(account.error), { ...SMALL, color: "status-danger" })]);
 }
 
-function windowsBlock(account, policy, nowMs) {
-    const wins = format.windowsOf(account);
-    if (wins.length === 0) {
-        return ui.text(account.error ? "No quota data" : "No usage windows reported yet", MUTED);
-    }
-    return ui.col({ w: "full", gap: 10 }, wins.map((w) => windowRow(w, policy, nowMs)));
-}
-
-function claudeCard(v, account, index, count, order, policy, state, actions) {
-    const nowMs = nowOf(state);
-    const rank = index;
-    const busy = isObject(state) && state.busy === true;
-    const plan = format.planLabel(account);
-    const subtitle = [plan, account.email].filter((s) => typeof s === "string" && s.length > 0).join(" · ");
-    const up = format.moveSlug(order, account.slug, -1);
-    const down = format.moveSlug(order, account.slug, 1);
-    const badges = [];
-    if (rank === 0) {
-        badges.push(ui.badge({ text: "Active" }));
-    }
-    if (account.pinned) {
-        badges.push(ui.badge({ text: "Pinned" }));
-    }
-    if (account.status === "exhausted") {
-        badges.push(ui.badge({ text: "Exhausted" }));
-    }
-    return ui.frame({ ...(rank === 0 ? CARD_ACTIVE : CARD), key: "claude-" + account.slug }, [
-        ui.row(ROW_CENTER, [
-            ui.text("#" + (rank + 1), RANK),
-            dot(statusColor(account.status)),
-            ui.text(format.accountName(account), NAME),
-            ui.spacer({ grow: 1 }),
-            ...badges,
-        ]),
-        subtitle ? ui.text(subtitle, MUTED) : null,
-        errorLine(account),
-        windowsBlock(account, policy, nowMs),
-        ui.row({ w: "full", gap: 4, align: "center" }, [
-            account.pinned
-                ? ui.button({ key: "unpin-" + account.slug, text: "Unpin", variant: "neutral", size: "small", disabled: busy, onPress: handler(v, call(actions, "unpin")) })
-                : ui.button({
-                      key: "promote-" + account.slug,
-                      text: "Promote",
-                      variant: rank === 0 ? "ghost-muted" : "neutral",
-                      size: "small",
-                      disabled: busy || rank === 0,
-                      onPress: handler(v, call(actions, "promote", account.slug)),
-                  }),
-            ui.spacer({ grow: 1 }),
-            ui.button({ key: "up-" + account.slug, text: "↑", label: "Move up", variant: "ghost", size: "small", disabled: busy || up == null, onPress: handler(v, call(actions, "reorder", up)) }),
-            ui.button({ key: "down-" + account.slug, text: "↓", label: "Move down", variant: "ghost", size: "small", disabled: busy || down == null || count < 2, onPress: handler(v, call(actions, "reorder", down)) }),
-        ]),
-    ]);
-}
-
-function statusColor(status) {
-    if (status === "exhausted") {
-        return "status-danger";
-    }
-    if (status === "warning") {
-        return "status-warning";
-    }
-    if (status === "healthy") {
-        return "status-success";
-    }
-    return "icon-weak";
-}
-
-function rotationStrip(v, policy, actions) {
-    return ui.row({ w: "full", gap: 8, align: "center", px: 2 }, [
-        ui.text("Auto-rotate: " + (policy.autoRotate ? "On" : "Off"), MUTED),
-        ui.text("·", MUTED),
-        ui.text("Auto-return: " + (policy.autoReturnOnReset ? "On" : "Off"), MUTED),
+// The compact header line of an account (or Antigravity group) block.
+function headLine(headline, policy, name, plan, trailing) {
+    return ui.row({ w: "full", h: 18, gap: 6, align: "center" }, [
+        ring(headline, policy),
+        ui.text(name, NAME),
+        plan ? ui.text(plan, PLAN) : null,
         ui.spacer({ grow: 1 }),
-        ui.button({ key: "open-settings", text: "Settings", icon: "outline-sliders", variant: "ghost", size: "small", onPress: handler(v, call(actions, "openSettings")) }),
+        ...(trailing || []),
     ]);
+}
+
+function block(key, children, active) {
+    const props = { key, w: "full", px: 10, py: 8, gap: 5 };
+    if (active) {
+        props.fill = "surface-1";
+    }
+    return ui.col(props, children);
+}
+
+function claudeRow(v, account, rank, count, order, policy, state, actions) {
+    const nowMs = nowOf(state);
+    const busy = isObject(state) && state.busy === true;
+    const slug = account.slug;
+    const controls = [];
+    if (account.pinned) {
+        controls.push(micro(v, "unpin-" + slug, "Pinned", "text-weak", call(actions, "unpin"), busy));
+    } else if (rank === 0) {
+        controls.push(ui.row({ key: "active-" + slug, h: 18, px: 5, align: "center" }, [ui.text("Active", { ...MICRO, color: "status-success" })]));
+    } else {
+        controls.push(micro(v, "promote-" + slug, "Use", "text-weak", call(actions, "promote", slug), busy));
+    }
+    if (count > 1) {
+        const up = format.moveSlug(order, slug, -1);
+        const down = format.moveSlug(order, slug, 1);
+        controls.push(micro(v, "up-" + slug, "↑", "text-weak", call(actions, "reorder", up), busy || up == null, true));
+        controls.push(micro(v, "down-" + slug, "↓", "text-weak", call(actions, "reorder", down), busy || down == null, true));
+    }
+    return block(
+        "claude-" + slug,
+        [
+            headLine(format.pickHeadlineWindow(account), policy, format.displayName(account), format.planLabel(account), controls),
+            errorLine(account),
+            ...meters(format.visibleWindows(account), account, policy, nowMs),
+        ],
+        rank === 0
+    );
 }
 
 function anthropicSection(v, state, actions) {
@@ -176,27 +219,12 @@ function anthropicSection(v, state, actions) {
     }
     const policy = format.policyOf(snapshot);
     const order = accounts.map((a) => a.slug);
-    return ui.col({ key: "sec-anthropic", w: "full", gap: 8 }, [
-        sectionHeader(format.providerDisplayName("anthropic")),
-        ...accounts.map((a, i) => claudeCard(v, a, i, accounts.length, order, policy, state, actions)),
-        rotationStrip(v, policy, actions),
-    ]);
-}
-
-function simpleCard(account, policy, nowMs, extraBadges) {
-    const plan = format.planLabel(account);
-    const subtitle = [plan, account.email].filter((s) => typeof s === "string" && s.length > 0).join(" · ");
-    return ui.frame({ ...CARD, key: "acct-" + account.id }, [
-        ui.row(ROW_CENTER, [
-            dot(statusColor(account.status)),
-            ui.text(account.label || format.accountName(account), NAME),
-            ui.spacer({ grow: 1 }),
-            ...(extraBadges || []),
-        ]),
-        subtitle ? ui.text(subtitle, MUTED) : null,
-        errorLine(account),
-        windowsBlock(account, policy, nowMs),
-    ]);
+    return section(
+        "sec-anthropic",
+        "Claude",
+        ui.text(format.policyTag(policy), SECTION_META),
+        card("card-anthropic", accounts.map((a, i) => claudeRow(v, a, i, accounts.length, order, policy, state, actions)))
+    );
 }
 
 function openaiSection(state) {
@@ -206,14 +234,29 @@ function openaiSection(state) {
     }
     const policy = format.policyOf(state.snapshot);
     const nowMs = nowOf(state);
-    return ui.col({ key: "sec-openai", w: "full", gap: 8 }, [
-        sectionHeader(format.providerDisplayName("openai")),
-        ...accounts.map((a) => {
-            const credits = isObject(a.resetCredits) ? a.resetCredits.availableCount : 0;
-            const badges = typeof credits === "number" && credits > 0 ? [ui.badge({ text: credits + (credits === 1 ? " reset credit" : " reset credits") })] : [];
-            return simpleCard(a, policy, nowMs, badges);
-        }),
-    ]);
+    let credits = 0;
+    for (const a of accounts) {
+        const n = isObject(a.resetCredits) ? a.resetCredits.availableCount : 0;
+        if (typeof n === "number" && n > 0) {
+            credits += n;
+        }
+    }
+    const trailing = credits > 0 ? ui.text(credits + (credits === 1 ? " reset credit" : " reset credits"), { ...SECTION_META, color: "text-muted" }) : null;
+    return section(
+        "sec-openai",
+        "OpenAI",
+        trailing,
+        card(
+            "card-openai",
+            accounts.map((a) =>
+                block("acct-" + a.id, [
+                    headLine(format.pickHeadlineWindow(a), policy, format.displayName(a), format.planLabel(a), null),
+                    errorLine(a),
+                    ...meters(format.visibleWindows(a), a, policy, nowMs),
+                ])
+            )
+        )
+    );
 }
 
 function antigravitySection(state) {
@@ -223,60 +266,56 @@ function antigravitySection(state) {
     }
     const policy = format.policyOf(state.snapshot);
     const nowMs = nowOf(state);
-    return ui.col({ key: "sec-antigravity", w: "full", gap: 8 }, [
-        sectionHeader(format.providerDisplayName("antigravity")),
-        ...accounts.map((a) => {
-            const groups = format.groupWindows(a);
-            const children = [
-                ui.row(ROW_CENTER, [dot(statusColor(a.status)), ui.text(a.label || format.accountName(a), NAME), ui.spacer({ grow: 1 }), a.plan ? ui.badge({ text: a.plan }) : null]),
-                errorLine(a),
-            ];
-            if (groups.length === 0) {
-                children.push(ui.text("No usage windows reported yet", MUTED));
-            }
-            groups.forEach((g, i) => {
-                if (i > 0) {
-                    children.push(ui.box(DIVIDER));
-                }
-                children.push(
-                    ui.col({ key: "group-" + g.name, w: "full", gap: 8 }, [
-                        ui.text(g.name, { size: 12, weight: "medium", lineHeight: 16, color: "text-chrome" }),
-                        ...g.windows.map((w) => windowRow(w, policy, nowMs)),
-                    ])
-                );
-            });
-            return ui.frame({ ...CARD, key: "acct-" + a.id }, children);
-        }),
-    ]);
+    const multi = accounts.length > 1;
+    const rows = [];
+    for (const a of accounts) {
+        const groups = format.groupWindows(a);
+        const prefix = multi ? format.accountName(a) + " · " : "";
+        if (groups.length === 0) {
+            rows.push(block("acct-" + a.id, [headLine(null, policy, format.displayName(a), format.planLabel(a), null), errorLine(a), ...meters([], a, policy, nowMs)]));
+            continue;
+        }
+        groups.forEach((g, i) => {
+            const pseudo = { windows: g.windows };
+            rows.push(
+                block("group-" + a.id + "-" + g.name, [
+                    headLine(format.pickHeadlineWindow(pseudo), policy, prefix + format.groupDisplayName(g.name), i === 0 ? format.planLabel(a) : "", null),
+                    i === 0 ? errorLine(a) : null,
+                    ...meters(format.visibleWindows(pseudo), a, policy, nowMs),
+                ])
+            );
+        });
+    }
+    return section("sec-antigravity", "Antigravity", null, card("card-antigravity", rows));
 }
 
 function eventsSection(state) {
-    const events = isObject(state.snapshot) && Array.isArray(state.snapshot.recentEvents) ? state.snapshot.recentEvents.filter(isObject).slice(0, 6) : [];
+    const events = isObject(state.snapshot) && Array.isArray(state.snapshot.recentEvents) ? state.snapshot.recentEvents.filter(isObject).slice(0, 4) : [];
     if (events.length === 0) {
         return null;
     }
     const nowMs = nowOf(state);
-    return ui.col({ key: "sec-events", w: "full", gap: 8 }, [
-        sectionHeader("Recent lifecycle"),
-        ui.frame({ ...CARD, gap: 8 }, events.map((e, i) =>
-            ui.row({ key: "evt-" + (e.id || i), w: "full", gap: 6, align: "start" }, [
-                dot(format.eventColor(e.kind)),
-                ui.col({ grow: 1, shrink: true, minW: 0, gap: 1 }, [
-                    ui.text(String(e.summary || format.EVENT_LABELS[e.kind] || e.kind), { ...BODY_WRAP, size: 12 }),
-                    ui.text((format.EVENT_LABELS[e.kind] || String(e.kind)) + " · " + format.formatRelativeTime(e.timestamp, nowMs), MUTED),
-                ]),
+    return section(
+        "sec-events",
+        "Recent",
+        null,
+        ui.frame({ ...CARD, key: "card-events", px: 10, py: 6, gap: 4 }, events.map((e, i) =>
+            ui.row({ key: "evt-" + (e.id || i), w: "full", h: 16, gap: 4, align: "center" }, [
+                dot(format.eventColor(e.kind), 5),
+                ui.text(String(e.summary || format.EVENT_LABELS[e.kind] || e.kind), { ...SMALL, grow: 1 }),
+                ui.text(format.formatRelativeTime(e.timestamp, nowMs), { ...SECTION_META, tabular: true }),
             ])
-        )),
-    ]);
+        ))
+    );
 }
 
 function unreachableNotice(v, state, actions) {
     const detail = isObject(state) && typeof state.error === "string" && state.error.length > 0 ? state.error : "The provider-manager server plugin did not answer.";
-    return ui.frame({ ...CARD, key: "unreachable", gap: 8 }, [
-        ui.row(ROW_CENTER, [dot("status-warning"), ui.text("Server plugin not loaded", NAME)]),
-        ui.text(detail, { ...BODY_WRAP, color: "text-weak" }),
-        ui.text("Register it in ~/.config/opencode/opencode.json, then restart the OpenCode server:", BODY_WRAP),
-        ui.frame({ w: "full", px: 8, py: 6, radius: 6, fill: "surface-2" }, [ui.text('"plugin": ["opencode-provider-manager"]', MONO)]),
+    return ui.frame({ ...CARD, key: "unreachable", px: 10, py: 8, gap: 6 }, [
+        ui.row({ w: "full", h: 18, gap: 4, align: "center" }, [dot("status-warning", 6), ui.text("Server plugin not loaded", { ...NAME, size: 12 })]),
+        ui.text(detail, SMALL_WRAP),
+        ui.text("Add it to \"plugins\" in ~/.config/opencode/opencode.json. OpenCode reloads plugins automatically, or run /reload.", { ...SMALL_WRAP, color: "text-base" }),
+        ui.frame({ w: "full", px: 8, py: 5, radius: 5, fill: "surface-2" }, [ui.text('"plugins": ["opencode-provider-manager"]', MONO)]),
         ui.row({ w: "full", gap: 6 }, [
             ui.spacer({ grow: 1 }),
             ui.button({ key: "retry", text: "Retry", variant: "neutral", size: "small", loading: state.loading === true, onPress: handler(v, call(actions, "refresh")) }),
@@ -287,12 +326,27 @@ function unreachableNotice(v, state, actions) {
 function header(v, state, actions) {
     const snapshot = state.snapshot;
     const checked = isObject(snapshot) ? format.formatRelativeTime(state.lastCheckedAt || snapshot.updatedAt, nowOf(state)) : "";
-    return ui.row({ key: "header", w: "full", gap: 8, align: "center" }, [
-        ui.col({ grow: 1, shrink: true, minW: 0, gap: 1 }, [
-            ui.text("Subscriptions", TITLE),
-            checked ? ui.text("Checked " + checked, MUTED) : null,
-        ]),
-        ui.button({ key: "refresh", text: "Refresh", icon: "outline-rotate-clockwise", variant: "neutral", size: "small", loading: state.loading === true, disabled: state.loading === true, onPress: handler(v, call(actions, "refresh")) }),
+    return ui.row({ key: "header", w: "full", h: 24, gap: 6, align: "center" }, [
+        ui.text("Subscriptions", TITLE),
+        checked ? ui.text(checked, STAMP) : null,
+        ui.spacer({ grow: 1 }),
+        ui.iconButton({
+            key: "refresh",
+            icon: "outline-rotate-clockwise",
+            label: "Refresh limits",
+            variant: "ghost",
+            size: "small",
+            disabled: state.loading === true,
+            onPress: handler(v, call(actions, "refresh")),
+        }),
+        ui.iconButton({
+            key: "open-settings",
+            icon: "outline-sliders",
+            label: "Provider Manager settings",
+            variant: "ghost",
+            size: "small",
+            onPress: handler(v, call(actions, "openSettings")),
+        }),
     ]);
 }
 
@@ -301,30 +355,40 @@ view.renderPanel = function (v, state, actions) {
     const children = [header(v, s, actions)];
     if (!isObject(s.snapshot)) {
         if (s.loading === true && !s.error) {
-            children.push(ui.row({ key: "loading", w: "full", minH: 120, center: true }, [ui.loader({})]));
+            children.push(ui.row({ key: "loading", w: "full", minH: 80, center: true }, [ui.loader({})]));
         } else {
             children.push(unreachableNotice(v, s, actions));
         }
     } else {
         if (s.error) {
-            children.push(ui.row({ key: "stale", w: "full", gap: 6, align: "center" }, [dot("status-warning"), ui.text("Showing last snapshot — " + s.error, MUTED)]));
+            children.push(ui.row({ key: "stale", w: "full", h: 16, gap: 4, align: "center" }, [dot("status-warning", 5), ui.text("Showing last snapshot — " + s.error, SMALL)]));
         }
         const sections = [anthropicSection(v, s, actions), openaiSection(s), antigravitySection(s), eventsSection(s)].filter(Boolean);
         if (sections.length === 0) {
-            children.push(ui.frame({ ...CARD, key: "empty" }, [ui.text("No subscription accounts detected yet.", BODY_WRAP)]));
+            children.push(ui.frame({ ...CARD, key: "empty", px: 10, py: 8 }, [ui.text("No subscription accounts detected yet.", BODY_WRAP)]));
         }
         children.push(...sections);
     }
-    return ui.col({ key: "pm-panel", w: "full", gap: 14, px: 12, py: 12, scrollY: true }, children);
+    return ui.col({ key: "pm-panel", w: "full", gap: 10, px: 10, py: 10, scrollY: true }, children);
 };
 
-function menuWindowLine(account, nowMs) {
-    const w = format.pickHeadlineWindow(account);
-    if (!w) {
-        return account.error ? "unavailable" : "—";
+const MENU_ROW = Object.freeze({ w: "full", h: 26, px: 6, gap: 6, radius: 5, align: "center", hover: "surface-hover", hoverTransition: 0.15 });
+const MENU_INFO_ROW = Object.freeze({ w: "full", h: 24, px: 6, gap: 6, radius: 5, align: "center" });
+const MENU_SECTION = Object.freeze({ ...SECTION, size: 10 });
+
+function menuSection(title) {
+    return ui.row({ w: "full", h: 16, px: 6, align: "center" }, [ui.text(title.toUpperCase(), MENU_SECTION)]);
+}
+
+function menuUsage(win, nowMs, policy) {
+    if (!win) {
+        return [ui.text("—", METER_TIME)];
     }
-    const cd = format.formatCountdown(w.resetsAt, nowMs);
-    return format.shortWindowLabel(w) + " " + format.formatPercent(format.windowPercent(w), false) + (cd ? " · " + cd : "");
+    const cd = countdownText(win, nowMs);
+    return [
+        ui.text(format.formatPercent(format.windowPercent(win), false), { ...METER_PCT, color: format.percentColor(win, policy) }),
+        ui.row({ w: 44, justify: "end", align: "center" }, [cd ? ui.text(cd, METER_TIME) : null]),
+    ];
 }
 
 view.renderComposerMenu = function (v, state, actions) {
@@ -333,53 +397,63 @@ view.renderComposerMenu = function (v, state, actions) {
     const busy = s.busy === true;
     const children = [];
     if (!isObject(s.snapshot)) {
-        children.push(ui.text(s.error ? "Provider Manager unavailable" : "Loading subscriptions…", { ...BODY, color: "text-weak" }));
+        children.push(ui.row({ w: "full", h: 26, px: 6, align: "center" }, [ui.text(s.error ? "Provider Manager unavailable" : "Loading subscriptions…", SMALL)]));
     } else {
+        const policy = format.policyOf(s.snapshot);
         const claude = format.claudeAccountsInOrder(s.snapshot);
         if (claude.length > 0) {
-            children.push(ui.text("CLAUDE", SECTION));
+            children.push(menuSection("Claude"));
             claude.forEach((a, i) => {
+                let trailing;
+                if (a.pinned) {
+                    trailing = micro(v, "menu-unpin-" + a.slug, "Pinned", "text-weak", call(actions, "unpin"), busy);
+                } else if (i === 0) {
+                    trailing = ui.text("Active", { ...MICRO, color: "status-success" });
+                } else {
+                    trailing = micro(v, "menu-promote-" + a.slug, "Use", "text-weak", call(actions, "promote", a.slug), busy);
+                }
                 children.push(
-                    ui.row({ key: "menu-claude-" + a.slug, w: "full", gap: 6, align: "center", h: 28 }, [
-                        dot(statusColor(a.status)),
-                        ui.text(format.accountName(a), { ...NAME, size: 12 }),
-                        ui.text(menuWindowLine(a, nowMs), MUTED),
-                        ui.spacer({ grow: 1 }),
-                        i === 0
-                            ? ui.badge({ text: a.pinned ? "Pinned" : "Active" })
-                            : ui.button({ key: "menu-promote-" + a.slug, text: "Use", variant: "ghost", size: "small", disabled: busy, onPress: handler(v, call(actions, "promote", a.slug)) }),
+                    ui.row({ ...MENU_ROW, key: "menu-claude-" + a.slug }, [
+                        ring(format.pickHeadlineWindow(a), policy),
+                        ui.text(format.displayName(a), { ...NAME, size: 12, shrink: false }),
+                        ui.text(format.windowSummary(a) || (a.error ? "unavailable" : ""), { ...PLAN, grow: 1 }),
+                        trailing,
                     ])
                 );
             });
         }
-        for (const provider of ["openai", "antigravity"]) {
-            const accounts = format.accountsFor(s.snapshot, provider);
-            if (accounts.length === 0) {
+        const others = [];
+        for (const a of format.accountsFor(s.snapshot, "openai")) {
+            const w = format.pickHeadlineWindow(a);
+            others.push(ui.row({ ...MENU_INFO_ROW, key: "menu-" + a.id }, [ring(w, policy), ui.text(format.displayName(a), { ...NAME, size: 12 }), ui.spacer({ grow: 1 }), ...menuUsage(w, nowMs, policy)]));
+        }
+        for (const a of format.accountsFor(s.snapshot, "antigravity")) {
+            const groups = format.groupWindows(a);
+            if (groups.length === 0) {
+                others.push(ui.row({ ...MENU_INFO_ROW, key: "menu-" + a.id }, [ring(null, policy), ui.text(format.displayName(a), { ...NAME, size: 12 }), ui.spacer({ grow: 1 }), ...menuUsage(null, nowMs, policy)]));
                 continue;
             }
-            children.push(ui.box(DIVIDER));
-            children.push(ui.text(format.providerDisplayName(provider).toUpperCase(), SECTION));
-            for (const a of accounts) {
-                children.push(
-                    ui.row({ key: "menu-" + a.id, w: "full", gap: 6, align: "center", h: 24 }, [
-                        dot(statusColor(a.status)),
-                        ui.text(a.label || format.accountName(a), { ...BODY, color: "text-strong" }),
-                        ui.spacer({ grow: 1 }),
-                        ui.text(menuWindowLine(a, nowMs), { ...MUTED, shrink: false }),
-                    ])
-                );
+            for (const g of groups) {
+                const w = format.pickHeadlineWindow({ windows: g.windows });
+                others.push(ui.row({ ...MENU_INFO_ROW, key: "menu-" + a.id + "-" + g.name }, [ring(w, policy), ui.text(format.groupDisplayName(g.name), { ...NAME, size: 12 }), ui.spacer({ grow: 1 }), ...menuUsage(w, nowMs, policy)]));
             }
         }
+        if (others.length > 0) {
+            if (children.length > 0) {
+                children.push(ui.box(HAIRLINE));
+            }
+            children.push(...others);
+        }
     }
-    children.push(ui.box(DIVIDER));
+    children.push(ui.box(HAIRLINE));
     children.push(
-        ui.row({ key: "menu-actions", w: "full", gap: 4 }, [
-            ui.button({ key: "menu-refresh", text: "Refresh now", variant: "ghost", size: "small", loading: s.loading === true, onPress: handler(v, call(actions, "refresh")) }),
+        ui.row({ key: "menu-actions", w: "full", gap: 4, align: "center" }, [
+            ui.button({ key: "menu-refresh", text: "Refresh", variant: "ghost", size: "small", loading: s.loading === true, onPress: handler(v, call(actions, "refresh")) }),
             ui.spacer({ grow: 1 }),
             ui.button({ key: "menu-open", text: "Open panel", variant: "neutral", size: "small", onPress: handler(v, call(actions, "openPanel")) }),
         ])
     );
-    return ui.col({ key: "pm-menu", w: 300, gap: 6, pad: 8 }, children);
+    return ui.col({ key: "pm-menu", w: 268, gap: 4, pad: 6 }, children);
 };
 
 function choiceRow(v, options, current, onPick, disabled, keyPrefix) {
@@ -409,8 +483,8 @@ view.renderSettingsPage = function (v, state, actions) {
     const disabled = busy || !hasSnapshot;
     const lists = [];
     if (!hasSnapshot) {
-        lists.push(ui.frame({ ...CARD, key: "settings-offline" }, [
-            ui.text("Rotation settings need the opencode-provider-manager server plugin. Register it in ~/.config/opencode/opencode.json under \"plugin\".", BODY_WRAP),
+        lists.push(ui.frame({ ...CARD, key: "settings-offline", px: 12, py: 10 }, [
+            ui.text("Rotation settings need the opencode-provider-manager server plugin. Add it to \"plugins\" in ~/.config/opencode/opencode.json; OpenCode reloads plugins automatically, or run /reload.", BODY_WRAP),
         ]));
     }
     lists.push(
@@ -420,7 +494,7 @@ view.renderSettingsPage = function (v, state, actions) {
                 ui.switch({ checked: policy.autoRotate, disabled, onChange: handler(v, (e) => setPolicy({ autoRotate: !!(e && e.checked) })) })
             ),
             ui.settingsRow(
-                { id: "auto-return", title: "Auto-return on reset", description: "Automatically promote higher-priority accounts like Centeva back to #1 when their 5h window resets" },
+                { id: "auto-return", title: "Auto-return on reset", description: "Promote higher-priority accounts back to #1 when their 5h window resets" },
                 ui.switch({ checked: policy.autoReturnOnReset, disabled, onChange: handler(v, (e) => setPolicy({ autoReturnOnReset: !!(e && e.checked) })) })
             ),
             ui.settingsRow(

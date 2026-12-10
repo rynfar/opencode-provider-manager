@@ -365,7 +365,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: "Subscriptions",
         description: "Live quotas, reset timers & rotation",
         icon: "status",
-        width: 340,
+        width: 300,
         render: (view, props) => {
             const dir = I18n.Direction();
             const width = props && typeof props.width === "number" ? Math.round(props.width) : 0;

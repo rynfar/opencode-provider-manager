@@ -225,19 +225,129 @@ format.accountName = function (account) {
     return typeof account.label === "string" ? account.label : String(account.id || "");
 };
 
+const PLAN_PREFIXES = ["claude", "anthropic", "chatgpt", "openai", "google", "antigravity"];
+
+function stripPlanPrefix(plan) {
+    let out = plan.trim();
+    let changed = true;
+    while (changed) {
+        changed = false;
+        const lower = out.toLowerCase();
+        for (const p of PLAN_PREFIXES) {
+            if (lower.indexOf(p + " ") === 0 && out.length > p.length + 1) {
+                out = out.slice(p.length + 1).trim();
+                changed = true;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+// A crisp plan tag: provider prefixes dropped and the tier appended only when missing, e.g.
+// `"Claude Team 5x"` + `"5x"` -> `"Team 5x"`, `"ChatGPT Pro"` -> `"Pro"`.
 format.planLabel = function (account) {
     if (!isObject(account)) {
         return "";
     }
-    const parts = [];
-    for (const v of [account.plan, account.tier]) {
-        if (typeof v === "string" && v.length > 0 && parts.indexOf(v) < 0) {
-            parts.push(v);
-        }
+    const plan = typeof account.plan === "string" ? stripPlanPrefix(account.plan) : "";
+    const tier = typeof account.tier === "string" ? account.tier.trim() : "";
+    if (plan.length === 0) {
+        return tier;
     }
-    return parts.join(" · ");
+    if (tier.length === 0 || plan.toLowerCase().indexOf(tier.toLowerCase()) >= 0) {
+        return plan;
+    }
+    return plan + " " + tier;
 };
 
+function capitalize(s) {
+    return s.length > 0 ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+
+// The short name a row shows for an account: `Centeva`, `Codex`, `Antigravity`.
+format.displayName = function (account) {
+    if (!isObject(account)) {
+        return "";
+    }
+    const slug = typeof account.slug === "string" ? account.slug : "";
+    if (account.provider === "openai") {
+        if (slug === "codex-default" || slug === "codex") {
+            return "Codex";
+        }
+        if (slug.indexOf("codex-") === 0) {
+            return "Codex " + slug.slice(6);
+        }
+        if (slug.indexOf("opencode-") === 0) {
+            return "OpenCode " + slug.slice(9);
+        }
+    }
+    if (account.provider === "antigravity") {
+        return "Antigravity";
+    }
+    return format.accountName(account);
+};
+
+// Model-scoped window names keyed by the id suffix after `seven_day_` / `weekly_scoped:`.
+const MODEL_WINDOW_RE = /(?:^seven_day_|^weekly_scoped:)(.+)$/;
+
+// The tight row label for a window: `5h`, `7d`, `Fable`, `Opus`, `Sonnet`, `Cowork`.
+format.compactWindowName = function (win) {
+    if (!isObject(win)) {
+        return "";
+    }
+    const id = typeof win.id === "string" ? win.id : "";
+    const label = typeof win.label === "string" ? win.label : "";
+    if (/fable/i.test(id) || /fable/i.test(label)) {
+        return "Fable";
+    }
+    const m = MODEL_WINDOW_RE.exec(id);
+    if (m) {
+        return capitalize(m[1].replace(/[_-]+/g, " ").trim());
+    }
+    if (win.kind === "model") {
+        const model = /opus|sonnet|haiku|cowork/i.exec(label);
+        if (model) {
+            return capitalize(model[0].toLowerCase());
+        }
+    }
+    const short = format.shortWindowLabel(win);
+    if (typeof win.group === "string" && short.indexOf(" · ") >= 0) {
+        return short.slice(short.lastIndexOf(" · ") + 3);
+    }
+    return short;
+};
+
+const PRIMARY_KINDS = Object.freeze({ session: 0, weekly: 1, monthly: 2 });
+
+function isPrimaryWindow(w) {
+    return w.kind !== "model" && w.kind !== "other";
+}
+
+function windowRank(w) {
+    const r = PRIMARY_KINDS[w.kind];
+    return typeof r === "number" ? r : isPrimaryWindow(w) ? 3 : 4;
+}
+
+// Windows worth a row: every primary window, plus model/other windows only once used or
+// exhausted. Primary windows sort first (5h, 7d, monthly); order is otherwise preserved.
+format.visibleWindows = function (account) {
+    const wins = windowsOf(account).filter(
+        (w) => isPrimaryWindow(w) || num(w.usedPercent, 0) > 0 || num(w.usedPercentPrecise, 0) > 0 || w.exhausted === true
+    );
+    const indexed = wins.map((w, i) => ({ w, i }));
+    indexed.sort((a, b) => windowRank(a.w) - windowRank(b.w) || a.i - b.i);
+    return indexed.map((x) => x.w);
+};
+
+// `"Gemini Models"` -> `"Gemini"`, `"Claude and GPT models"` -> `"Claude / GPT"`.
+format.groupDisplayName = function (name) {
+    if (typeof name !== "string" || name.length === 0) {
+        return "Quota";
+    }
+    const trimmed = name.replace(/\s+models?$/i, "").trim() || name;
+    return trimmed.replace(/\s+and\s+|\s*\/\s*/gi, " / ");
+};
 format.accountsFor = function (snapshot, provider) {
     if (!isObject(snapshot) || !Array.isArray(snapshot.accounts)) {
         return [];
@@ -438,6 +548,48 @@ format.groupWindows = function (account) {
         g.windows.push(w);
     }
     return groups;
+};
+
+// The color a percentage reads in: danger once exhausted, warning past the threshold.
+format.percentColor = function (win, policy) {
+    const pol = isObject(policy) ? policy : DEFAULT_POLICY;
+    if (isObject(win) && win.exhausted === true) {
+        return "status-danger";
+    }
+    if (format.windowPercent(win) >= num(pol.warningThresholdPercent, DEFAULT_POLICY.warningThresholdPercent)) {
+        return "status-warning";
+    }
+    return "text-base";
+};
+
+// `"5h 5% · 7d 70%"`: the 5h and 7d windows of an account, else its headline window.
+format.windowSummary = function (account) {
+    const tags = [];
+    for (const name of ["5h", "7d"]) {
+        const w = windowsOf(account).find((x) => format.compactWindowName(x) === name);
+        if (w) {
+            tags.push(name + " " + format.formatPercent(format.windowPercent(w), false));
+        }
+    }
+    if (tags.length === 0) {
+        const h = format.pickHeadlineWindow(account);
+        if (h) {
+            tags.push(format.compactWindowName(h) + " " + format.formatPercent(format.windowPercent(h), false));
+        }
+    }
+    return tags.join(" · ");
+};
+
+// A short policy tag for the Claude section header.
+format.policyTag = function (policy) {
+    const p = isObject(policy) ? policy : DEFAULT_POLICY;
+    if (p.autoRotate && p.autoReturnOnReset) {
+        return "Auto ↺";
+    }
+    if (p.autoRotate) {
+        return "Auto";
+    }
+    return "Manual";
 };
 
 format.EVENT_LABELS = Object.freeze({

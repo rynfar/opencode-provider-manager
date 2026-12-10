@@ -49,7 +49,7 @@ const CONTAINER_TYPES = new Set(["col", "row", "box", "frame", "settingsList", "
 function makeMockUi(): Record<string, (...args: unknown[]) => UiNode> {
   const kinds = [
     "col", "row", "box", "frame", "spacer", "divider", "text", "badge", "button", "switch",
-    "settingsList", "settingsRow", "progressCircle", "loader", "icon", "segmented", "tooltip",
+    "settingsList", "settingsRow", "progressCircle", "loader", "icon", "segmented", "tooltip", "iconButton",
   ];
   const ui: Record<string, (...args: unknown[]) => UiNode> = {};
   for (const kind of kinds) {
@@ -66,6 +66,18 @@ function makeMockUi(): Record<string, (...args: unknown[]) => UiNode> {
         return { type: kind, props, children: args[1] ? [args[1]] : [] };
       }
       const props = (args[0] as Record<string, unknown>) ?? {};
+      if (kind === "iconButton") {
+        assert.ok(typeof props.icon === "string" && VERIFIED_ICONS.has(props.icon), `iconButton needs a verified icon, got ${String(props.icon)}`);
+        assert.ok(typeof props.label === "string" && props.label.length > 0, "iconButton needs an a11y label");
+        assert.ok(props.variant === undefined || BUTTON_VARIANTS.has(String(props.variant)), `bad iconButton variant ${String(props.variant)}`);
+      }
+      if (kind === "progressCircle") {
+        assert.equal(typeof props.percentage, "number", "progressCircle needs a numeric percentage");
+        assert.ok((props.percentage as number) >= 0 && (props.percentage as number) <= 100, "progressCircle percentage out of range");
+        for (const key of ["progress", "track"]) {
+          if (props[key] !== undefined) assert.ok(SEMANTIC.has(String(props[key])), `non-semantic progressCircle ${key} ${String(props[key])}`);
+        }
+      }
       const children = Array.isArray(args[1]) ? (args[1] as unknown[]) : [];
       if (args[1] !== undefined && !CONTAINER_TYPES.has(kind)) {
         assert.fail(`ui.${kind} does not take children`);
@@ -79,7 +91,8 @@ function makeMockUi(): Record<string, (...args: unknown[]) => UiNode> {
 const SEMANTIC = new Set(
   "bg-base bg-weak bg-strong surface-1 surface-2 surface-3 surface-4 surface-hover surface-press surface-selected surface-inverse text-strong text-base text-weak text-weaker text-muted text-faint text-chrome text-on-accent text-interactive icon-strong icon-base icon-weak icon-weaker icon-on-accent border-strong border-base border-weak border-focus accent accent-hover accent-subtle status-success status-warning status-danger status-info status-success-bg status-warning-bg status-danger-bg status-info-bg status-danger-strong".split(" "),
 );
-const BUTTON_VARIANTS = new Set(["neutral", "contrast", "primary", "ghost", "ghost-muted", "outline", "danger", "submit"]);
+const BUTTON_VARIANTS = new Set(["primary", "neutral", "ghost", "ghost-muted", "danger"]);
+const VERIFIED_ICONS = new Set(["status", "outline-rotate-clockwise", "outline-sliders"]);
 
 function walk(node: unknown, visit: (n: UiNode) => void): void {
   if (node === null || node === undefined || node === false) {
@@ -93,13 +106,16 @@ function walk(node: unknown, visit: (n: UiNode) => void): void {
   }
 }
 
-function inspect(tree: unknown): { texts: string[]; buttons: UiNode[]; switches: UiNode[]; badges: string[] } {
+function inspect(tree: unknown): { texts: string[]; buttons: UiNode[]; switches: UiNode[]; badges: string[]; pressables: UiNode[]; byKey: Map<string, UiNode>; rings: UiNode[] } {
+  const pressables: UiNode[] = [];
+  const byKey = new Map<string, UiNode>();
+  const rings: UiNode[] = [];
   const texts: string[] = [];
   const buttons: UiNode[] = [];
   const switches: UiNode[] = [];
   const badges: string[] = [];
   walk(tree, (n) => {
-    for (const key of ["fill", "color", "border"]) {
+    for (const key of ["fill", "color", "border", "hover", "progress", "track"]) {
       const c = n.props[key];
       if (c !== undefined && c !== null) {
         assert.ok(SEMANTIC.has(String(c)), `non-semantic color ${String(c)} on ${n.type}`);
@@ -112,8 +128,11 @@ function inspect(tree: unknown): { texts: string[]; buttons: UiNode[]; switches:
       buttons.push(n);
     }
     if (n.type === "switch") switches.push(n);
+    if (n.type === "progressCircle") rings.push(n);
+    if (typeof n.props.onPress === "function") pressables.push(n);
+    if (typeof n.props.key === "string") byKey.set(n.props.key, n);
   });
-  return { texts, buttons, switches, badges };
+  return { texts, buttons, switches, badges, pressables, byKey, rings };
 }
 
 const mockView = {
@@ -254,6 +273,14 @@ const fmt = format as unknown as {
   formatRelativeTime(iso: string, now: number): string;
   providerDisplayName(p: string): string;
   moveSlug(order: string[], slug: string, delta: number): string[] | null;
+  planLabel(a: unknown): string;
+  compactWindowName(w: unknown): string;
+  visibleWindows(a: unknown): Array<{ id: string }>;
+  windowsOf(a: unknown): Array<{ id: string }>;
+  groupDisplayName(n: string): string;
+  displayName(a: unknown): string;
+  windowSummary(a: unknown): string;
+  policyTag(p: unknown): string;
 };
 const ui = makeMockUi();
 const view = loadRune("view.js", { "@opencode/ui": ui }) as {
@@ -298,6 +325,8 @@ test("rune/*.js is plain CommonJS with no console.log", () => {
     assert.doesNotMatch(src, /^\s*export\s/m, `${f} uses ESM export`);
     assert.doesNotMatch(src, /console\.log/, `${f} contains console.log`);
     assert.doesNotMatch(src, /Array\.prototype\.slice\.call\(arguments/, `${f} uses Array.prototype.slice on arguments (unsupported in Rune Psychoscript)`);
+    assert.doesNotMatch(src, /\barguments\b/, `${f} references arguments (unsupported in Rune Psychoscript)`);
+    assert.doesNotMatch(src, /\.apply\(/, `${f} uses .apply (unsupported in Rune Psychoscript)`);
     assert.match(src, /module\.exports\s*=/, `${f} must assign module.exports`);
     assert.doesNotMatch(src, /#[0-9a-fA-F]{6}\b/, `${f} hardcodes a hex color`);
   }
@@ -372,6 +401,57 @@ test("formatRelativeTime and moveSlug", () => {
   assert.equal(fmt.moveSlug(["a", "b", "c"], "c", 1), null);
 });
 
+test("planLabel strips provider prefixes and never duplicates the tier", () => {
+  assert.equal(fmt.planLabel({ plan: "Claude Team 5x", tier: "5x" }), "Team 5x");
+  assert.equal(fmt.planLabel({ plan: "Claude Max 20x", tier: "20x" }), "Max 20x");
+  assert.equal(fmt.planLabel({ plan: "Team", tier: "5x" }), "Team 5x");
+  assert.equal(fmt.planLabel({ plan: "ChatGPT Pro" }), "Pro");
+  assert.equal(fmt.planLabel({ plan: "ChatGPT Plus" }), "Plus");
+  assert.equal(fmt.planLabel({ plan: "ChatGPT Team" }), "Team");
+  assert.equal(fmt.planLabel({ plan: "max 20X", tier: "20x" }), "max 20X");
+  assert.equal(fmt.planLabel({ tier: "5x" }), "5x");
+  assert.equal(fmt.planLabel({}), "");
+  assert.equal(fmt.planLabel(null), "");
+});
+
+test("compactWindowName", () => {
+  assert.equal(fmt.compactWindowName(win("five_hour", 0, HOUR)), "5h");
+  assert.equal(fmt.compactWindowName({ id: "x", kind: "session", label: "Session", windowDurationMins: 300 }), "5h");
+  assert.equal(fmt.compactWindowName(win("seven_day", 0, HOUR)), "7d");
+  assert.equal(fmt.compactWindowName({ id: "y", kind: "weekly", label: "Weekly", windowDurationMins: 10080 }), "7d");
+  assert.equal(fmt.compactWindowName({ id: "weekly_scoped:fable", kind: "model", label: "Fable · Weekly", windowDurationMins: 10080 }), "Fable");
+  assert.equal(fmt.compactWindowName({ id: "scoped", kind: "model", label: "Fable · Weekly" }), "Fable");
+  assert.equal(fmt.compactWindowName({ id: "seven_day_opus", kind: "model", label: "Opus · Weekly", windowDurationMins: 10080 }), "Opus");
+  assert.equal(fmt.compactWindowName({ id: "seven_day_sonnet", kind: "model", label: "Sonnet · Weekly", windowDurationMins: 10080 }), "Sonnet");
+  assert.equal(fmt.compactWindowName({ id: "seven_day_cowork", kind: "model", label: "Cowork · Weekly", windowDurationMins: 10080 }), "Cowork");
+  assert.equal(fmt.compactWindowName({ id: "g-w", group: "Gemini Models", kind: "weekly", label: "Gemini · Weekly", windowDurationMins: 10080 }), "7d");
+  assert.equal(fmt.compactWindowName({ id: "g-5", group: "Gemini Models", kind: "session", label: "Gemini · 5h", windowDurationMins: 300 }), "5h");
+  assert.equal(fmt.compactWindowName({ id: "c-w", group: "Claude and GPT models", kind: "weekly", label: "Claude/GPT · Weekly", windowDurationMins: 10080 }), "7d");
+  assert.equal(fmt.compactWindowName({ id: "c-5", group: "Claude and GPT models", kind: "session", label: "Claude/GPT · 5h", windowDurationMins: 300 }), "5h");
+  assert.equal(fmt.groupDisplayName("Gemini Models"), "Gemini");
+  assert.equal(fmt.groupDisplayName("Claude and GPT models"), "Claude / GPT");
+});
+
+test("visibleWindows hides unused secondary windows", () => {
+  const fable0 = { id: "weekly_scoped:fable", kind: "model", label: "Fable · Weekly", usedPercent: 0, exhausted: false };
+  const fable42 = { ...fable0, usedPercent: 42 };
+  const account = { windows: [fable0, win("seven_day", 0, HOUR), win("five_hour", 0, HOUR)] };
+  assert.deepEqual(fmt.visibleWindows(account).map((w) => w.id), ["five_hour", "seven_day"]);
+  assert.deepEqual(fmt.visibleWindows({ windows: [win("five_hour", 0, HOUR), win("seven_day", 0, HOUR), fable42] }).map((w) => w.id), ["five_hour", "seven_day", "weekly_scoped:fable"]);
+  assert.deepEqual(fmt.visibleWindows({ windows: [{ ...fable0, exhausted: true }] }).map((w) => w.id), ["weekly_scoped:fable"]);
+  assert.equal(fmt.windowsOf(account).length, 3, "windowsOf stays unfiltered");
+});
+
+test("displayName, windowSummary and policyTag", () => {
+  const snap = populatedSnapshot();
+  assert.equal(fmt.displayName(snap.accounts[0]), "Centeva");
+  assert.equal(fmt.displayName(snap.accounts[3]), "Codex");
+  assert.equal(fmt.displayName(snap.accounts[4]), "Antigravity");
+  assert.equal(fmt.windowSummary(snap.accounts[0]), "5h 0% · 7d 69%");
+  assert.equal(fmt.policyTag(POLICY), "Auto ↺");
+  assert.equal(fmt.policyTag({ ...POLICY, autoReturnOnReset: false }), "Auto");
+  assert.equal(fmt.policyTag({ ...POLICY, autoRotate: false, autoReturnOnReset: false }), "Manual");
+});
 function recordingActions() {
   const calls: Array<[string, unknown[]]> = [];
   const names = ["refresh", "promote", "unpin", "reorder", "setPolicy", "openSettings", "openPanel", "setShowTitlebar", "setShowComposerPill"];
@@ -383,38 +463,60 @@ function recordingActions() {
 test("renderPanel with a populated multi-provider snapshot", () => {
   const { actions, calls } = recordingActions();
   const tree = view.renderPanel(mockView, { snapshot: populatedSnapshot(), loading: false, nowMs: NOW }, actions);
-  const { texts, buttons, badges } = inspect(tree);
-  for (const t of ["Subscriptions", "Centeva", "Kraken", "Rynfar", "#1", "#2", "#3", "5-hour session", "Weekly", "Weekly (Opus)", "Gemini Models", "Claude and GPT models", "ChatGPT Pro"]) {
+  const { texts, buttons, badges, byKey, rings } = inspect(tree);
+  for (const t of ["Subscriptions", "Centeva", "Kraken", "Rynfar", "Codex", "5h", "7d", "Opus", "Gemini", "Claude / GPT", "Team 5x", "Max 20x", "Pro", "Active"]) {
     assert.ok(texts.includes(t), `panel is missing "${t}"`);
   }
-  assert.ok(texts.includes("ANTHROPIC (CLAUDE)") && texts.includes("OPENAI (CODEX)") && texts.includes("GOOGLE ANTIGRAVITY"));
-  assert.ok(texts.includes("resets in 1h 30m"));
-  assert.ok(texts.includes("Team · 5x · centeva@example.com"));
-  assert.ok(texts.includes("Auto-rotate: On"));
-  assert.ok(badges.includes("Active"));
-  assert.ok(badges.includes("2 reset credits"));
-  assert.equal(texts.filter((t) => t.includes(" ago") || t === "just now").length >= 6, true);
-  assert.ok(!texts.includes("Policy updated"), "only the last 6 events are shown");
+  for (const t of ["CLAUDE", "OPENAI", "ANTIGRAVITY", "Auto ↺", "2 reset credits"]) {
+    assert.ok(texts.includes(t), `panel is missing section text "${t}"`);
+  }
+  assert.ok(texts.includes("1h 30m"), "countdown is shown without a prefix");
+  assert.ok(!texts.some((t) => t.startsWith("resets in")));
+  assert.ok(!texts.some((t) => t.includes("@example.com")), "emails stay out of the panel");
+  assert.ok(!texts.some((t) => t.includes("Team · 5x") || t.includes("5x · 5x")));
+  assert.equal(buttons.length, 0, "the panel uses icon buttons and micro controls only");
+  assert.equal(badges.length, 0);
+  assert.equal(rings.length, 6, "every account and Antigravity group has a progress ring");
+  // Only the last 4 lifecycle events are shown.
+  assert.ok(texts.includes("Centeva 5h exhausted"));
+  assert.ok(!texts.includes("Promoted Centeva"));
 
-  const up = buttons.find((b) => b.props.key === "up-centeva");
-  const down = buttons.find((b) => b.props.key === "down-rynfar");
-  assert.equal(up?.props.disabled, true);
-  assert.equal(down?.props.disabled, true);
-  (buttons.find((b) => b.props.key === "up-kraken")?.props.onPress as () => void)();
-  (buttons.find((b) => b.props.key === "promote-rynfar")?.props.onPress as () => void)();
-  (buttons.find((b) => b.props.key === "refresh")?.props.onPress as () => void)();
+  const refresh = byKey.get("refresh");
+  assert.equal(refresh?.type, "iconButton");
+  assert.equal(byKey.get("open-settings")?.type, "iconButton");
+  assert.equal(byKey.get("up-centeva")?.props.onPress, undefined, "top account cannot move up");
+  assert.equal(byKey.get("up-centeva")?.props.opacity, 0.25);
+  assert.equal(byKey.get("down-rynfar")?.props.onPress, undefined, "bottom account cannot move down");
+  assert.equal(byKey.get("promote-centeva"), undefined, "the active account shows a tag, not a button");
+  assert.equal(byKey.get("claude-centeva")?.props.fill, "surface-1");
+  assert.equal(byKey.get("claude-kraken")?.props.fill, undefined);
+  (byKey.get("up-kraken")?.props.onPress as () => void)();
+  (byKey.get("promote-rynfar")?.props.onPress as () => void)();
+  (refresh?.props.onPress as () => void)();
+  (byKey.get("open-settings")?.props.onPress as () => void)();
   assert.deepEqual(calls, [
     ["reorder", [["kraken", "centeva", "rynfar"]]],
     ["promote", ["rynfar"]],
     ["refresh", []],
+    ["openSettings", []],
   ]);
-});
 
+  // A pinned account offers an unpin micro control; a 0% Fable window stays hidden.
+  const pinnedSnap = populatedSnapshot();
+  pinnedSnap.accounts[1] = { ...pinnedSnap.accounts[1]!, pinned: true, windows: [...(pinnedSnap.accounts[1]!.windows as unknown[]), { id: "weekly_scoped:fable", kind: "model", label: "Fable · Weekly", usedPercent: 0, exhausted: false }] } as (typeof pinnedSnap.accounts)[number];
+  const pinned = inspect(view.renderPanel(mockView, { snapshot: pinnedSnap, nowMs: NOW }, actions));
+  assert.ok(pinned.texts.includes("Pinned"));
+  assert.ok(!pinned.texts.includes("Fable"));
+  (pinned.byKey.get("unpin-kraken")?.props.onPress as () => void)();
+  assert.deepEqual(calls[calls.length - 1], ["unpin", []]);
+});
 test("renderPanel empty, loading and unreachable states", () => {
   const { actions } = recordingActions();
   const unreachable = inspect(view.renderPanel(mockView, { snapshot: null, loading: false, error: "Not Found", nowMs: NOW }, actions));
   assert.ok(unreachable.texts.includes("Server plugin not loaded"));
   assert.ok(unreachable.texts.some((t) => t.includes("opencode-provider-manager")));
+  assert.ok(unreachable.texts.some((t) => t.includes('"plugins"') && t.includes("/reload")));
+  assert.ok(!unreachable.texts.some((t) => /restart/i.test(t)), "notice should not ask for a restart");
   assert.ok(unreachable.buttons.some((b) => b.props.text === "Retry"));
 
   const loading = inspect(view.renderPanel(mockView, { snapshot: null, loading: true, nowMs: NOW }, actions));
@@ -431,15 +533,21 @@ test("renderComposerMenu", () => {
   const { actions, calls } = recordingActions();
   const populated = inspect(view.renderComposerMenu(mockView, { snapshot: rotatedSnapshot(), nowMs: NOW }, actions));
   assert.ok(populated.texts.includes("Kraken") && populated.texts.includes("Centeva"));
-  assert.ok(populated.texts.includes("5h 100% · 1h 40m"));
-  (populated.buttons.find((b) => b.props.key === "menu-promote-centeva")?.props.onPress as () => void)();
-  (populated.buttons.find((b) => b.props.key === "menu-open")?.props.onPress as () => void)();
-  assert.deepEqual(calls.map((c) => c[0]), ["promote", "openPanel"]);
+  assert.ok(populated.texts.includes("5h 100% · 7d 70%"));
+  assert.ok(populated.texts.includes("Active"));
+  assert.equal(populated.rings.length, 3);
+  const full = inspect(view.renderComposerMenu(mockView, { snapshot: populatedSnapshot(), nowMs: NOW }, actions));
+  assert.ok(full.texts.includes("Codex") && full.texts.includes("Gemini") && full.texts.includes("Claude / GPT"));
+  assert.ok(full.texts.includes("1h 30m"));
+  assert.equal(full.rings.length, 6);
+  (populated.byKey.get("menu-promote-centeva")?.props.onPress as () => void)();
+  (populated.byKey.get("menu-refresh")?.props.onPress as () => void)();
+  (populated.byKey.get("menu-open")?.props.onPress as () => void)();
+  assert.deepEqual(calls.map((c) => c[0]), ["promote", "refresh", "openPanel"]);
 
   const empty = inspect(view.renderComposerMenu(mockView, { snapshot: null, error: "down", nowMs: NOW }, actions));
   assert.ok(empty.texts.includes("Provider Manager unavailable"));
 });
-
 test("renderSettingsPage", () => {
   const { actions, calls } = recordingActions();
   const snap = populatedSnapshot();
@@ -467,6 +575,12 @@ test("renderSettingsPage", () => {
 
   const offline = inspect(view.renderSettingsPage(mockView, { snapshot: null, nowMs: NOW }, actions));
   assert.ok(offline.switches.slice(0, 2).every((s) => s.props.disabled === true));
+  assert.ok(offline.texts.some((t) => t.includes('"plugins"')));
+  const settingsDescs: string[] = [];
+  walk(tree, (n) => {
+    if (n.type === "settingsRow" && typeof n.props.description === "string") settingsDescs.push(n.props.description);
+  });
+  assert.ok(settingsDescs.includes("Team 5x · centeva@example.com"));
 });
 
 test("init.js unwraps { output: snapshot } envelope from /api/rpc", async () => {
@@ -602,6 +716,7 @@ test("init.js registers every contribution against a mock host", async () => {
   assert.equal(contributions.pill?.[0]?.id, "active-sub");
   assert.equal(contributions.settings?.[0]?.id, "settings");
   assert.deepEqual(contributions.command?.map((c) => c.id), ["toggle-panel", "refresh"]);
+  assert.equal(contributions.panel?.[0]?.width, 300);
   assert.equal((contributions.command?.[0]?.slash as { name: string }).name, "providers");
   assert.deepEqual(delays, [30]);
   assert.deepEqual(rpcCalls[0], ["provider-manager", "getSnapshot", { refreshIfStale: true }]);
